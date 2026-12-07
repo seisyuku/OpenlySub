@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenlySub — Real-time translated subtitles for any audio on your PC</title>
+<meta name="description" content="OpenlySub is a free desktop app that transcribes and translates any audio playing on your PC in real time and shows it as a subtitle overlay. No API key, everything runs on your device. Windows 10/11 (x64) and macOS 13+ (Apple Silicon). Download, install, usage, FAQ and uninstall instructions. No GitHub account needed.">
+<meta name="color-scheme" content="light">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="ja_JP">
+<meta property="og:title" content="OpenlySub — Real-time translated subtitles for any audio on your PC">
+<meta property="og:description" content="A free desktop app that transcribes and translates any audio on your PC in real time and shows it as a subtitle overlay. No API key; everything runs on your device.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#download">Skip to download</a>
+
+<header class="dark">
+  <div class="wrap">
+    <div class="top">
+      <a class="brand" href="./" aria-label="OpenlySub home">OpenlySub</a>
+      <nav aria-label="On this page">
+        <ul class="nav">
+          <li><a href="#download">Download</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="#warning">Warnings</a></li>
+          <li><a href="#usage">Usage</a></li>
+          <li><a href="#uninstall">Uninstall</a></li>
+          <li><a href="#requirements">Requirements</a></li>
+          <li><a href="#limits">Limitations</a></li>
+          <li><a href="#license">License</a></li>
+          <li><a href="#faq">FAQ</a></li>
+          <li class="lang"><a href="ja/" hreflang="ja" lang="ja">日本語</a></li>
+        </ul>
+      </nav>
+    </div>
+
+    <div class="screen">
+      <div class="win w1" aria-hidden="true"></div>
+      <div class="win w2" aria-hidden="true"></div>
+      <div class="win w3" aria-hidden="true"></div>
+      <div class="win w4" aria-hidden="true"></div>
+      <h1><span class="src" lang="ja">PC の音声を、その場で字幕に。</span><span class="seg">Everything playing on your PC,</span> <span class="seg">subtitled as it plays.</span></h1>
+      <span class="plamo">Built with PLaMo</span>
+    </div>
+
+    <div class="hero-foot">
+      <div>
+        <p class="lead">
+          OpenlySub is a free desktop app that transcribes and translates any audio playing on your PC in real time
+          and shows it as subtitles in an always-on-top overlay. No API key is required, and neither audio nor text ever leaves your device.
+        </p>
+        <ul class="facts">
+          <li>Free, no API key</li>
+          <li>Runs on your device</li>
+          <li>No telemetry</li>
+          <li>Windows 10/11 (x64)</li>
+          <li>macOS 13+ (Apple Silicon)</li>
+        </ul>
+      </div>
+      <div class="dl">
+        <a class="btn" href="#download">Get OpenlySub</a>
+        <p class="fine"><a href="https://github.com/sp-yduck/overlaysubs">Upstream project OverlaySubs</a></p>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section id="download" aria-labelledby="download-h">
+    <div class="wrap sec">
+      <h2 id="download-h">Get OpenlySub</h2>
+      <div class="sec-body">
+        <p>The project README has build instructions for the Windows portable package.</p>
+        <p><a href="../../README.md">Project README</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" aria-labelledby="install-h">
+    <div class="wrap sec">
+      <h2 id="install-h">Install in 3 steps</h2>
+      <div class="sec-body">
+        <p class="intro">The first run takes a few minutes to a quarter of an hour to download models. After that, you can start translating right away.</p>
+        <ol class="cues">
+          <li>
+            <span class="tc" aria-hidden="true">00:00:00,000 --&gt; 00:01:00,000</span>
+            <strong>Download</strong>
+            <p>Click the file for your computer in the list above.</p>
+          </li>
+          <li>
+            <span class="tc" aria-hidden="true">00:01:00,000 --&gt; 00:02:00,000</span>
+            <strong>Run</strong>
+            <p>On Windows, run the <code>.exe</code>. On macOS, open the <code>.dmg</code> and drag OpenlySub to Applications.</p>
+          </li>
+          <li>
+            <span class="tc" aria-hidden="true">00:02:00,000 --&gt; 00:15:00,000</span>
+            <strong>First-run setup</strong>
+            <p>Launch it and accept the terms → "Check this PC" → "Download models". When that finishes, you're ready.</p>
+          </li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section id="warning" aria-labelledby="warning-h">
+    <div class="wrap sec">
+      <h2 id="warning-h">If Gatekeeper or SmartScreen warns you</h2>
+      <div class="sec-body">
+        <p class="intro">
+          The builds are <strong>not signed and not notarized</strong> (no Windows code-signing certificate; on macOS no Developer ID signature or notarization, <strong>ad-hoc signed only</strong>).
+          So the OS warns you on first launch (<strong>SmartScreen</strong> on Windows, <strong>Gatekeeper</strong> on macOS). That does not mean the app is unsafe.
+          Use the steps below to open it.
+        </p>
+        <div class="notice">
+          <p><strong>Important:</strong> <strong>Never disable Gatekeeper or SmartScreen system-wide.</strong> Use the steps below to allow just this app.</p>
+          <p>On macOS 15 and later, the right-click → "Open" workaround has been removed, so you need to go through System Settings. Depending on your setup, the message may read "unidentified developer".</p>
+        </div>
+        <div class="two">
+          <div>
+            <h3>Windows: "Windows protected your PC"</h3>
+            <ol class="plain">
+              <li>On the blue screen, click <strong>"More info"</strong>.</li>
+              <li>Click the <strong>"Run anyway"</strong> button that appears.</li>
+            </ol>
+          </div>
+          <div>
+            <h3>macOS: "cannot be verified" / "was not opened"</h3>
+            <ol class="plain">
+              <li>In Finder, <strong>right-click (or Control-click)</strong> OpenlySub → <strong>"Open"</strong> → <strong>"Open"</strong> in the confirmation dialog.</li>
+              <li>If it still won't open, go to <strong>System Settings</strong> → <strong>Privacy &amp; Security</strong> and click <strong>"Open Anyway"</strong> next to the "OpenlySub was blocked…" message near the bottom.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="usage" aria-labelledby="usage-h">
+    <div class="wrap sec">
+      <h2 id="usage-h">Usage</h2>
+      <div class="sec-body">
+        <p class="intro">Once first-run setup is done, you just start and stop it with a hotkey.</p>
+
+        <div class="block">
+          <h3>First-run setup</h3>
+          <p>Launch the app, accept the terms, then in "Set up models" go through "Check this PC" → "Download models" (several GB, a few minutes to a quarter of an hour). Optionally run "Measure speed".</p>
+          <figure>
+            <img src="images/ui-model-setup.png" width="1960" height="1840" loading="lazy" alt="The Set up models screen. Three steps are listed: check this PC, download models, and measure speed (optional). The Whisper, PLaMo and VAD models are shown as downloaded.">
+            <figcaption>Set up models. It detects your hardware and picks models that fit your tier.</figcaption>
+          </figure>
+        </div>
+
+        <div class="block">
+          <h3>Start and stop</h3>
+          <p><strong>Ctrl+Shift+T</strong> (<strong>Cmd+Shift+T</strong> on macOS) starts and stops translation. You can change the hotkey in Settings.</p>
+          <p>The overlay is hidden right after launch. It appears when translation starts and hides automatically after translation stops, leaving the last subtitle on screen briefly. You can also show or hide it manually, even while not translating, from "Show subtitles" in the tray menu or from the switch above the Start button in Settings.</p>
+          <p>Audio input: "System audio" captures whatever your PC is playing. Windows uses WASAPI loopback; on macOS 13+ all apps' audio is captured together via ScreenCaptureKit (no virtual audio device such as BlackHole is needed). The first time, allow OpenlySub under System Settings → Privacy &amp; Security → "Screen &amp; System Audio Recording" (macOS 15+) or "Screen Recording" (macOS 13–14), then restart the app. Microphone input works on both platforms.</p>
+          <figure>
+            <img src="images/overlay.jpg" width="1920" height="630" loading="lazy" alt="The subtitle overlay. On top of other apps, the English source (small) and the Japanese translation (large) are shown on two lines.">
+            <figcaption>The subtitle overlay, shown on top of other apps (background is illustrative).</figcaption>
+          </figure>
+        </div>
+
+        <div class="block">
+          <h3>Tray icon and quitting</h3>
+          <p>While the app runs, the system tray / menu bar icon offers "Start / Stop", "Show subtitles", "Settings" and "Quit". Closing the settings window quits the app.</p>
+        </div>
+
+        <div class="block">
+          <h3>What you can configure</h3>
+          <ul class="settings">
+            <li><strong>Audio input</strong>: system audio / app audio (one chosen app only) / microphone, and which device. Changes take effect after you stop and start translation again</li>
+            <li><strong>Languages</strong>: the spoken language (auto-detect or fixed), the target language, and the language to use when the speech is already in the target language. Changes made while translating apply from the next utterance</li>
+            <li><strong>Translation tuning</strong>: Japanese politeness (polite / plain), glossary (one "source=translation" per line), topic (a hint for the translator), use the previous utterance as context. Changes made while translating apply from the next utterance</li>
+            <li><strong>Speaker colors</strong> (optional, in Translation tuning): each speaker's captions get their own color, and a caption is cut where another speaker takes over. Its two small models ship with the app (about 34 MB); it uses about 100 MB more memory; it applies from the next start of translation</li>
+            <li><strong>Subtitles</strong>: show the source text; background color and opacity for the overlay and for the caption box; font, size, color, weight and line height for the translation; size and color for the original text; caption alignment, vertical position and number of lines; and how long subtitles stay after updates stop. When the lines are taller than the overlay, the scrollbar on the right or the mouse wheel scrolls through them (the wheel moves half a line per notch; with click-through off). While the subtitles keep updating, older lines stay until the line count pushes them out. While translation is stopped, opening this page shows the overlay with a sample caption so you can check your changes live</li>
+            <li><strong>Browser source</strong>: turn on "Serve the subtitles to a browser source" under "Subtitles" and add the URL shown there (default <code>http://127.0.0.1:17777/</code>) as a browser source in your streaming software. The subtitles appear on a transparent background with the appearance set in the app (the overlay background color is left out); position and size are set in the streaming software. If its browser source has a custom CSS field, that can override the look for the stream only, for example <code>:root { --size: 40px !important; }</code>. The server is off by default, listens on this PC only (127.0.0.1), and sends the subtitles and their appearance settings to whatever connects from this PC. If the port is taken, change it in the same place.</li>
+            <li><strong>Click-through</strong>: off by default. When on, mouse input passes to the window underneath (you can't interact with the overlay itself while it's on)</li>
+            <li><strong>History</strong>: save recent subtitles as text / SRT</li>
+            <li><strong>Interface language</strong>: English / Japanese / Chinese (Traditional and Simplified)</li>
+            <li><strong>Set up models</strong>: the Whisper / PLaMo / VAD model, and "Runs on" (Auto / GPU / CPU) for Whisper and PLaMo next to each model; VAD always runs on the CPU</li>
+            <li><strong>Advanced</strong>: model folder</li>
+          </ul>
+          <figure>
+            <img src="images/ui-settings.png" width="1960" height="1508" loading="lazy" alt="The Translation tab of Settings, showing audio input, language and translation tuning settings, and a list of recent subtitles (source and translation).">
+            <figcaption>Settings (Translation): languages, translation tuning and recent subtitles.</figcaption>
+          </figure>
+        </div>
+
+        <div class="block">
+          <h3>New version notifications</h3>
+          <p>At startup the app checks once for a newer version and, if there is one, shows an "Update available" banner at the top of Settings with the latest and current version. Click "Open release page" to open the release page, or "Later" to dismiss it (it stays hidden until the next launch). Unless you turn off "Download new versions automatically" on the About page, the installer is downloaded in the background and the banner then offers "Quit and install", which starts the installer and closes the app. Nothing is installed until you click it. With the setting off, the banner has a "Download" button that starts the same download.</p>
+        </div>
+
+        <div class="block">
+          <p>
+            Audio, transcripts and translations are never sent anywhere. There is no telemetry.
+            The only network access is the model download, one anonymous GitHub API request at startup to check for a newer release, and, unless turned off, the download of that release's installer from GitHub (none of these send an account, token or personal data; if they fail, nothing happens).
+            Once the models are downloaded, the app works offline.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="uninstall" aria-labelledby="uninstall-h">
+    <div class="wrap sec">
+      <h2 id="uninstall-h">Uninstall</h2>
+      <div class="sec-body">
+        <p class="intro">Removing the app leaves downloaded models and settings in a folder.</p>
+        <div class="two">
+          <div>
+            <h3>Windows</h3>
+            <p>Settings → Apps → Installed apps → "OpenlySub" → Uninstall.</p>
+          </div>
+          <div>
+            <h3>macOS</h3>
+            <p>Move "OpenlySub" from the Applications folder to the Trash.</p>
+          </div>
+        </div>
+
+        <div class="block" style="margin-top: 24px;">
+          <h3>Leftover data and full removal</h3>
+          <div class="table-scroll">
+            <table>
+              <caption>Folder left after uninstalling (app identifier: io.github.openlysub)</caption>
+              <thead>
+                <tr><th scope="col">OS</th><th scope="col">Location</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Windows</th><td><code>%APPDATA%\io.github.openlysub</code></td></tr>
+                <tr><th scope="row">macOS</th><td><code>~/Library/Application Support/io.github.openlysub</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>
+            This folder holds the models (<code>models</code>), settings (<code>settings.json</code>), your acceptance of the terms (<code>terms-accepted</code>) and the detected hardware (<code>hardware.json</code>).
+            Keep it if you don't want to download the models again when reinstalling; delete the whole folder to remove everything.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="requirements" aria-labelledby="requirements-h">
+    <div class="wrap sec">
+      <h2 id="requirements-h">Requirements</h2>
+      <div class="sec-body">
+        <p class="intro">Only Windows x64 and macOS on Apple Silicon are supported. There are no builds for 32-bit Windows, Windows on ARM or Intel Macs.</p>
+        <div class="table-scroll">
+          <table>
+            <caption>Supported OS and hardware</caption>
+            <thead>
+              <tr><th scope="col">Item</th><th scope="col">Windows</th><th scope="col">macOS</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">OS</th><td>Windows 10 / 11 (64-bit)</td><td>macOS 13 Ventura or later</td></tr>
+              <tr><th scope="row">CPU</th><td>x64 (Intel / AMD)</td><td>Apple Silicon (M1 or later)</td></tr>
+              <tr><th scope="row">GPU</th><td>Recommended: Vulkan-capable GPU + latest GPU driver (runs on the CPU without one)</td><td>Integrated GPU (Metal)</td></tr>
+              <tr><th scope="row">Memory</th><td>8 GB or more</td><td>8 GB or more</td></tr>
+              <tr><th scope="row">Free space</th><td>Enough for the first-run model download (table below)</td><td>Same</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The Windows installer includes the <strong>Vulkan loader</strong>, so the app starts even on a PC with no Vulkan-capable GPU or driver and then runs on the CPU (slower). A <strong>Vulkan-capable GPU with an up-to-date driver is recommended</strong> for real-time speed: with an old driver the GPU isn't used and the app is too slow to be practical.
+          It is distributed <strong>only via GitHub Releases</strong>. The app checks at startup whether a newer release exists, notifies you and, unless turned off, downloads its installer in the background; it never installs it without your click.
+        </p>
+
+        <div class="block">
+          <h3 id="models-h">Model download on first launch (several GB)</h3>
+          <p>
+            First-run setup downloads models that fit your PC from Hugging Face automatically.
+            <strong>No Hugging Face account or token is needed.</strong> Interrupted downloads resume, and files are verified with SHA-256.
+            Once the models are downloaded, the app works offline.
+          </p>
+          <div class="table-scroll">
+            <table>
+              <caption>Download size and recommended free space per tier</caption>
+              <thead>
+                <tr><th scope="col">Tier</th><th scope="col">Models picked automatically</th><th scope="col">Download</th><th scope="col">Free space</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">High</th><td>Whisper large-v3-turbo + PLaMo 3 Translate 8B</td><td class="num">~6.9 GB</td><td class="num">10 GB+</td></tr>
+                <tr><th scope="row">Mid</th><td>Whisper large-v3-turbo (Q5_0) + PLaMo 3 Translate 2B</td><td class="num">~2.4 GB</td><td class="num">5 GB+</td></tr>
+                <tr><th scope="row">Low</th><td>Whisper small + PLaMo 3 Translate 2B</td><td class="num">~2.3 GB</td><td class="num">5 GB+</td></tr>
+                <tr><th scope="row">CPU</th><td>Whisper base + PLaMo 3 Translate 0.8B</td><td class="num">~0.7 GB</td><td class="num">2 GB+</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="muted">
+            Sizes are the sum of the sizes declared in <code>models.json</code> (including Silero VAD, about 0.9 MB). Running "Check this PC" during first-run setup determines your tier from the hardware and picks the models. You can change the Whisper / PLaMo models individually in Settings and pick where each one runs (Auto / GPU / CPU; VAD is CPU-only); changing a model or where it runs takes effect after you stop and start translating. The result is cached in <code>hardware.json</code> in the config folder, so later launches show it without probing again; run "Check again" after changing the hardware.
+          </p>
+          <p class="muted">
+            Tier guide: High is 12 GB+ VRAM, Mid is 8 GB VRAM, Low is 4–6 GB VRAM, and CPU is for no GPU or under 4 GB VRAM (Apple Silicon is judged by memory size).
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="limits" aria-labelledby="limits-h">
+    <div class="wrap sec">
+      <h2 id="limits-h">Known limitations</h2>
+      <div class="sec-body">
+        <p class="intro">Known constraints of the current version. Future releases may improve them.</p>
+        <ul class="plain">
+          <li>The builds are <strong>not signed and not notarized</strong> (no Windows code-signing certificate; on macOS no Developer ID signature or notarization, <strong>ad-hoc signed only</strong>). SmartScreen / Gatekeeper will warn you (see <a href="#warning">Warnings</a>).</li>
+          <li><strong>There is no Intel Mac build.</strong> macOS requires Apple Silicon (M1 or later) and macOS 13 or later.</li>
+          <li>Windows <strong>runs on the CPU when there is no Vulkan-capable GPU or driver</strong> (with the CPU-tier models, so it is slower); a Vulkan-capable GPU with an up-to-date driver is recommended for real-time speed.</li>
+          <li>On macOS, system audio is captured with ScreenCaptureKit. The first use requires the "Screen &amp; System Audio Recording" (macOS 15+) or "Screen Recording" (macOS 13–14) permission and an app restart (see <a href="#faq">FAQ</a>).</li>
+          <li>Processing system audio and the microphone at the same time is not implemented yet.</li>
+          <li>Update checks require a build configured for OpenlySub releases.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="license" aria-labelledby="license-h">
+    <div class="wrap sec">
+      <h2 id="license-h">License and terms</h2>
+      <div class="sec-body">
+        <p class="intro">The app's code is MIT licensed. The PLaMo 3 Translate translation model is governed by the PLaMo Community License (revised November 9, 2026).</p>
+        <div class="two">
+          <div>
+            <h3>App code</h3>
+            <p><strong>MIT License</strong>. The full text is in <a href="../LICENSE">LICENSE</a>.</p>
+            <p>Licenses for bundled third-party software such as whisper.cpp / llama.cpp / ggml (MIT) and the Windows Vulkan loader (Apache-2.0) are collected in
+              <a href="../THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a>.
+              The Whisper models (MIT) and Silero VAD (MIT) follow their own licenses.</p>
+          </div>
+          <div>
+            <h3>Terms of use</h3>
+            <p>You must accept them on first launch. The full text is in the
+              <a href="https://github.com/sp-yduck/overlaysubs/blob/main/licenses/overlaysubs-terms.en.txt">OverlaySubs terms of use</a>
+              (<a href="https://github.com/sp-yduck/overlaysubs/blob/main/licenses/overlaysubs-terms.ja.txt">日本語</a>), and you can also view them from "About" in the app.</p>
+            <p>The PLaMo 3 Translate translation model is governed by the
+              <a href="https://plamo.preferredai.jp/info/plamo-community-license-en">PLaMo Community License</a> (Preferred Networks, revised November 9, 2026).
+              Personal and academic use is free. Commercial use, including use inside a company or other organization, requires prior registration with Preferred Networks; it is free while your or your affiliates' most recent fiscal year revenue or sales is 1 billion yen or less, and a separate license agreement is required above that.
+              The license is not bundled with the app; this page and the app link to the official text.</p>
+            <p>Publishing translated subtitles does not require attribution under the revised license. For books, papers and similar long-form publications, state that PLaMo was used for translation. If you distribute subtitle data (for example as a dataset), state that the license applies to any model trained on it.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq" aria-labelledby="faq-h">
+    <div class="wrap sec">
+      <h2 id="faq-h">FAQ</h2>
+      <div class="sec-body faq">
+        <details>
+          <summary>I've never used GitHub. Can I still install it?</summary>
+          <p>Yes. Just save the file from the download buttons on this page and run it. No account, git or Rust is needed.</p>
+        </details>
+        <details>
+          <summary>Windows says "Windows protected your PC" and won't run it.</summary>
+          <p>This appears because the build is unsigned. Click "More info" → "Run anyway" to start it (see <a href="#warning">Warnings</a>).</p>
+        </details>
+        <details>
+          <summary>macOS says the app "cannot be verified" and won't open it.</summary>
+          <p>Try right-click → "Open". If that doesn't work, use System Settings → Privacy &amp; Security → "Open Anyway" (see <a href="#warning">Warnings</a>).</p>
+        </details>
+        <details>
+          <summary>The app launched but I can't start translating.</summary>
+          <p>First-run setup isn't finished. In "Set up models", go through "Check this PC" → "Download models". The start button stays disabled until the download completes. See <a href="#usage">Usage</a>.</p>
+        </details>
+        <details>
+          <summary>The hotkey doesn't work.</summary>
+          <p>Another app may be using the same keys. Change the default <code>Ctrl+Shift+T</code> (<code>Cmd+Shift+T</code> on macOS) to another combination in Settings (see <a href="#usage">Usage</a>).</p>
+        </details>
+        <details>
+          <summary>The GPU isn't used / it's slow.</summary>
+          <p>Windows needs an up-to-date Vulkan-capable GPU driver for GPU acceleration (see <a href="#requirements">Requirements</a>); without one the app runs on the CPU. Check that "Runs on" is set to Auto or GPU for Whisper and PLaMo in Settings. If it's still slow, switch to lighter Whisper / PLaMo models in Settings, or run "Measure speed" and drop one model size. The CPU models work too, but more slowly.</p>
+        </details>
+        <details>
+          <summary>Does it run on a PC without a GPU?</summary>
+          <p>Yes. The Windows installer includes the Vulkan loader, so the app starts even if there is no Vulkan-capable GPU or driver, and it runs on the CPU. Pick the CPU-tier models (Whisper base + PLaMo 0.8B, which "Check this PC" selects) and set "Runs on" to CPU for Whisper and PLaMo in Settings; VAD always runs on the CPU. It works but is slower than on a GPU — if it can't keep up in real time, switch to smaller models.</p>
+        </details>
+        <details>
+          <summary>I can't capture system audio on macOS.</summary>
+          <p>macOS 13+ can capture system audio with ScreenCaptureKit. First open System Settings → Privacy &amp; Security → "Screen &amp; System Audio Recording" (macOS 15+) or "Screen Recording" (macOS 13–14), turn on OpenlySub, and restart the app. If it is already on but capture still fails, check that you restarted the app and that macOS didn't prompt you from another screen. If you denied the permission or it is unavailable, the app shows a notification saying so. No virtual audio device such as BlackHole is needed.</p>
+        </details>
+        <details>
+          <summary>Does it work offline?</summary>
+          <p>Yes. Once the models are downloaded, transcription and translation work without a network. The startup version check does use the network, but if it can't reach GitHub nothing is shown and nothing else is affected. Audio, transcripts and translations are never sent anywhere.</p>
+        </details>
+        <details>
+          <summary>Can I use it commercially?</summary>
+          <p>Personal and academic use is free. Commercial use, including use inside a company or other organization, is allowed under the <a href="https://plamo.preferredai.jp/info/plamo-community-license-en">PLaMo Community License</a> after registering with Preferred Networks. Registration is free while your or your affiliates' most recent fiscal year revenue or sales is 1 billion yen or less; above that, a separate license agreement is required. The app's own code is MIT licensed. See <a href="#license">License and terms</a>.</p>
+        </details>
+        <details>
+          <summary>How do I uninstall it?</summary>
+          <p>On Windows, Settings → Apps → Installed apps → "OpenlySub" → Uninstall. On macOS, move OpenlySub from the Applications folder to the Trash. Models and settings stay in a folder, so delete it manually to remove everything. See <a href="#uninstall">Uninstall</a>.</p>
+        </details>
+        <details>
+          <summary>I turned on click-through and now I can't interact with the overlay.</summary>
+          <p>While click-through is on, mouse input passes to the window underneath, so you can't interact with the overlay itself. Turn click-through off under "Subtitles" in Settings, turn the overlay on with the switch above the Start button if it is hidden, then drag it into place (see <a href="#usage">Usage</a>).</p>
+        </details>
+        <details>
+          <summary>How do I update to a new version?</summary>
+          <p><a href="../../README.md">Project README</a></p>
+        </details>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="dark">
+  <div class="wrap">
+    <ul class="foot-links">
+      <li><a href="https://github.com/sp-yduck/overlaysubs">Upstream OverlaySubs repository</a></li>
+      <li><a href="../README.md">README (English)</a></li>
+      <li><a href="../README.ja.md">README (日本語)</a></li>
+      <li><a href="https://github.com/sp-yduck/overlaysubs/blob/main/licenses/overlaysubs-terms.en.txt">Terms of use</a></li>
+      <li><a href="../LICENSE">MIT License</a></li>
+      <li><a href="../RELEASING.md">Release process (maintainers)</a></li>
+      <li><a href="../THIRD_PARTY_NOTICES.md">Third-party licenses</a></li>
+    </ul>
+    <p class="credit">Built with PLaMo.</p>
+    <p>
+      The app's code is MIT licensed. The PLaMo 3 Translate translation model is governed by the
+      <a href="https://plamo.preferredai.jp/info/plamo-community-license-en">PLaMo Community License</a>
+      (Preferred Networks, revised November 9, 2026).
+      Licenses for bundled third-party software such as whisper.cpp / llama.cpp / ggml are collected in
+      <a href="../THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a>.
+    </p>
+    <p>OpenlySub 0.9.0. © 2026 OverlaySubs and OpenlySub contributors.</p>
+  </div>
+</footer>
+</body>
+</html>

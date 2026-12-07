@@ -1,0 +1,18 @@
+{
+  "build": {
+    "beforeBundleCommand": "sh scripts/stage-dylibs.sh"
+  },
+  "bundle": {
+    "resources": {
+      "../THIRD_PARTY_NOTICES.md": "./",
+      "../licenses/onnxruntime/ThirdPartyNotices.txt": "./onnxruntime-ThirdPartyNotices.txt",
+      "speaker-models/*": "speaker-models/"
+    },
+    "macOS": {
+      "files": {
+        "Frameworks": "../target/frameworks"
+      },
+      "infoPlist": "Info.plist"
+    }
+  }
+}

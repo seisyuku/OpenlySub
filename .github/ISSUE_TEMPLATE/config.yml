@@ -1,8 +1,0 @@
-blank_issues_enabled: false
-contact_links:
-  - name: Usage and troubleshooting (official site)
-    url: https://sp-yduck.github.io/overlaysubs/
-    about: Installation, first-time setup, usage, and what to do when SmartScreen / Gatekeeper warns are all on the official site.
-  - name: Security issue (report privately)
-    url: https://github.com/sp-yduck/overlaysubs/security/policy
-    about: Do not file vulnerabilities as public issues; follow the steps in SECURITY.md to report them privately.

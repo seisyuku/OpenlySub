@@ -1,0 +1,58 @@
+name: OpenlySub Windows x64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure MSVC
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw 'Visual Studio with MSVC x64 tools was not found.' }
+          $vcvars = Join-Path $vsPath 'VC/Auxiliary/Build/vcvars64.bat'
+          $lines = & cmd.exe /s /c "`"`"$vcvars`" >NUL && set`""
+          foreach ($line in $lines) {
+            if ($line -match '^(INCLUDE|LIB|LIBPATH|PATH|WindowsSdkDir|WindowsSDKVersion|VCToolsInstallDir)=(.*)$') {
+              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
+          }
+          git config --global core.longpaths true
+      - name: Install Vulkan SDK
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = '1.4.313.2'
+          $installer = Join-Path $env:RUNNER_TEMP 'vulkansdk.exe'
+          & curl.exe --fail --location --retry 2 --output $installer "https://sdk.lunarg.com/sdk/download/$version/windows/vulkansdk-windows-X64-$version.exe"
+          $process = Start-Process -FilePath $installer -ArgumentList '--accept-licenses', '--default-answer', '--confirm-command', 'install' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Vulkan SDK installer exit code $($process.ExitCode)." }
+          $path = "C:\VulkanSDK\$version"
+          if (-not (Test-Path (Join-Path $path 'Include/vulkan/vulkan.h'))) { throw 'Vulkan SDK header was not installed.' }
+          "VULKAN_SDK=$path" >> $env:GITHUB_ENV
+      - name: Build OpenlySub portable bundle and run tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $commit = '0e4a35931e53635e0ed9280f34bec75779d3cb81'
+          $archive = Join-Path $env:RUNNER_TEMP 'openlysub-source.tgz'
+          & tar.exe -czf $archive -s "|^app|openlysub-$commit|" app
+          $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          ./build/windows-mvp.ps1 -WorkRoot C:\jm -OutputDirectory ./dist -SourceArchive $archive -SourceArchiveSha256 $digest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: OpenlySub-windows-x64
+          path: dist/
+          if-no-files-found: error

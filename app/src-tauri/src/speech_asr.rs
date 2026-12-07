@@ -1,0 +1,198 @@
+use base64::Engine as _;
+use openlysub_core::endpoint::RATE;
+use openlysub_core::session::{Asr, Transcript};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+pub(crate) const HAAS: &str = "haas-ja-v1.0";
+pub(crate) const WHISPER: &str = "whisper-large-v3-turbo";
+pub(crate) const WHISPER_Q8: &str = "whisper-large-v3-turbo-q8_0";
+pub(crate) const HAAS_F16: &str = "haas-ja-v1.0-f16";
+pub(crate) const SUPPORTED_ASR: [&str; 4] = [WHISPER, WHISPER_Q8, HAAS_F16, HAAS];
+
+pub(crate) struct Speech {
+    model: PathBuf,
+    gpu: bool,
+    threads: usize,
+    worker: Option<Worker>,
+}
+
+impl Speech {
+    pub(crate) fn load(model: &Path, gpu: bool, threads: usize) -> Result<Self, String> {
+        let mut speech = Self { model: model.into(), gpu, threads, worker: None };
+        speech.worker()?;
+        Ok(speech)
+    }
+
+    fn worker(&mut self) -> Result<&mut Worker, String> {
+        if self.worker.is_none() {
+            let app = std::env::current_exe().map_err(|e| e.to_string())?;
+            let runtime = app.with_file_name("speech-runtime").join(format!("speech{}", std::env::consts::EXE_SUFFIX));
+            let device = if self.gpu { "gpu" } else { "cpu" };
+            self.worker = Some(Worker::start(&runtime, &self.model, device, self.threads)?);
+        }
+        Ok(self.worker.as_mut().unwrap())
+    }
+}
+
+impl Asr for Speech {
+    fn transcribe(&mut self, pcm: &[f32], _lang: Option<&str>, _prompt: &str) -> Result<Transcript, String> {
+        if pcm.is_empty() {
+            return Ok(Transcript { text: String::new(), lang: "ja".into(), word_ends: vec![] });
+        }
+        let request = json!({
+            "type": "transcribe",
+            "id": "asr",
+            "sample_rate": RATE,
+            "language": "ja",
+            "timestamps": true,
+        });
+        let audio: Vec<u8> = pcm.iter().flat_map(|&sample| {
+            ((sample.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()
+        }).collect();
+        let result = self.worker()?.transcribe(audio, request);
+        let reply = match result {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.worker = None;
+                return Err(error);
+            }
+        };
+        let text = reply["text"].as_str().ok_or("speech.cpp response has no transcript")?.to_string();
+        let lang = reply["languages"].get(0).and_then(Value::as_str).unwrap_or("ja");
+        let lang = lang.split('-').next().unwrap_or("ja").to_owned();
+        let word_ends = token_ends(&text, &reply["tokens"], pcm.len());
+        Ok(Transcript { text, lang, word_ends })
+    }
+}
+
+// Reuse native timestamps only when tokens reconstruct the transcript exactly.
+fn token_ends(text: &str, tokens: &Value, samples: usize) -> Vec<(usize, usize)> {
+    let Some(tokens) = tokens.as_array() else { return Vec::new() };
+    let mut offset = 0;
+    let mut ends = Vec::new();
+    for token in tokens {
+        let Some(piece) = token["text"].as_str() else { return Vec::new() };
+        if !text[offset..].starts_with(piece) {
+            return Vec::new();
+        }
+        offset += piece.len();
+        if let Some(end) = token["end"].as_f64().filter(|end| *end >= 0.0) {
+            if !piece.is_empty() {
+                ends.push((offset, ((end * RATE as f64).round() as usize).min(samples)));
+            }
+        }
+    }
+    if offset == text.len() { ends } else { Vec::new() }
+}
+
+struct Worker {
+    child: Child,
+    input: Sender<(Vec<u8>, Value)>,
+    output: Receiver<Result<Value, String>>,
+}
+
+impl Worker {
+    fn start(runtime: &Path, model: &Path, device: &str, threads: usize) -> Result<Self, String> {
+        let mut command = Command::new(runtime);
+        command.arg("worker").arg(model)
+            .args(["--device", device, "--threads", &threads.min(8).to_string(), "--no-warmup"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = command.spawn().map_err(|e| format!("Cannot launch speech.cpp at {}: {e}", runtime.display()))?;
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (input, requests) = mpsc::channel::<(Vec<u8>, Value)>();
+        let (responses, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stdin = BufWriter::new(stdin);
+            for (audio, request) in requests {
+                let result = (|| -> std::io::Result<()> {
+                    for (seq, pcm) in audio.chunks(24_000).enumerate() {
+                        let pcm = base64::engine::general_purpose::STANDARD.encode(pcm);
+                        writeln!(stdin, "{}", json!({"type":"chunk","id":"asr","seq":seq,"pcm":pcm}))?;
+                    }
+                    writeln!(stdin, "{request}")?;
+                    stdin.flush()
+                })();
+                if let Err(e) = result {
+                    log::error!("speech.cpp input: {e}");
+                    return;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let response = line.map_err(|e| e.to_string())
+                    .and_then(|line| serde_json::from_str(&line).map_err(|e| e.to_string()));
+                if responses.send(response).is_err() {
+                    return;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                log::info!(target: "speech.cpp", "{line}");
+            }
+        });
+        let worker = Self { child, input, output };
+        let ready = worker.receive(Duration::from_secs(90))?;
+        if ready["type"] != "ready" || ready["protocol"] != 4 {
+            return Err(protocol_error(&ready));
+        }
+        log::info!("speech.cpp model loaded on {}", ready["model"]["device"]);
+        Ok(worker)
+    }
+
+    fn receive(&self, timeout: Duration) -> Result<Value, String> {
+        self.output.recv_timeout(timeout).map_err(|e| format!("speech.cpp: {e}"))?
+    }
+
+    fn transcribe(&self, audio: Vec<u8>, request: Value) -> Result<Value, String> {
+        self.input.send((audio, request)).map_err(|_| "speech.cpp input closed".to_string())?;
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            let reply = self.receive(deadline.saturating_duration_since(Instant::now()))?;
+            if reply["id"] != "asr" {
+                return Err(protocol_error(&reply));
+            }
+            match reply["type"].as_str() {
+                Some("end") => return Ok(reply),
+                Some("progress") => continue,
+                _ => return Err(protocol_error(&reply)),
+            }
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn protocol_error(message: &Value) -> String {
+    format!("speech.cpp: {}", message["error"]["message"].as_str().or_else(|| message["type"].as_str()).unwrap_or("invalid protocol response"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_timestamps_use_utf8_offsets_only_for_matching_tokens() {
+        let tokens = json!([{"text":"台","end":0.10},{"text":"灣","end":0.20}]);
+        assert_eq!(token_ends("台灣", &tokens, RATE), [(3,1600), (6,3200)]);
+        assert!(token_ends("台湾", &tokens, RATE).is_empty());
+    }
+}

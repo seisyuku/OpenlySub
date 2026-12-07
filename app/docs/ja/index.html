@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenlySub — PC の音声をリアルタイムで翻訳する字幕オーバーレイ</title>
+<meta name="description" content="OpenlySub は、PC で再生される音声をリアルタイムで文字起こし・翻訳し、字幕としてオーバーレイ表示する無料のデスクトップアプリです。API キー不要、データは端末内で処理。Windows 10/11 (x64) と macOS 13+ (Apple Silicon) に対応。ダウンロード・インストール・使い方・FAQ・アンインストール方法を掲載。GitHub アカウントは不要です。">
+<meta name="color-scheme" content="light">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="ja_JP">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:title" content="OpenlySub — PC の音声をリアルタイムで翻訳する字幕オーバーレイ">
+<meta property="og:description" content="PC で再生される音声をリアルタイムで文字起こし・翻訳し、字幕としてオーバーレイ表示する無料のデスクトップアプリです。API キー不要で、音声とテキストは端末内で処理されます。">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&family=Zen+Kaku+Gothic+New:wght@700;900&display=swap">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<a class="skip" href="#download">ダウンロードへスキップ</a>
+
+<header class="dark">
+  <div class="wrap">
+    <div class="top">
+      <a class="brand" href="./" aria-label="OpenlySub トップ">OpenlySub</a>
+      <nav aria-label="ページ内メニュー">
+        <ul class="nav">
+          <li><a href="#download">ダウンロード</a></li>
+          <li><a href="#install">インストール</a></li>
+          <li><a href="#warning">警告が出たとき</a></li>
+          <li><a href="#usage">使い方</a></li>
+          <li><a href="#uninstall">アンインストール</a></li>
+          <li><a href="#requirements">動作環境</a></li>
+          <li><a href="#limits">現状の制限</a></li>
+          <li><a href="#license">ライセンス</a></li>
+          <li><a href="#faq">FAQ</a></li>
+          <li class="lang"><a href="../" hreflang="en" lang="en">English</a></li>
+        </ul>
+      </nav>
+    </div>
+
+    <div class="screen">
+      <div class="win w1" aria-hidden="true"></div>
+      <div class="win w2" aria-hidden="true"></div>
+      <div class="win w3" aria-hidden="true"></div>
+      <div class="win w4" aria-hidden="true"></div>
+      <h1><span class="src" lang="en">Everything playing on your PC, subtitled as it plays.</span><span class="seg">PC の音声を、</span><span class="seg">その場で字幕に。</span></h1>
+      <span class="plamo">Built with PLaMo</span>
+    </div>
+
+    <div class="hero-foot">
+      <div>
+        <p class="lead">
+          OpenlySub（オーバーレイサブス）は、PC で再生されるあらゆる音声をリアルタイムで文字起こし・翻訳し、
+          最前面のオーバーレイに字幕として表示する無料のデスクトップアプリです。API キーは不要で、音声もテキストも端末の外に出ません。
+        </p>
+        <ul class="facts">
+          <li>API キー不要・無料</li>
+          <li>データは端末内で処理</li>
+          <li>テレメトリなし</li>
+          <li>Windows 10/11 (x64)</li>
+          <li>macOS 13+ (Apple Silicon)</li>
+        </ul>
+      </div>
+      <div class="dl">
+        <a class="btn" href="#download">入手方法</a>
+        <p class="fine"><a href="https://github.com/sp-yduck/overlaysubs">上流プロジェクト OverlaySubs</a></p>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section id="download" aria-labelledby="download-h">
+    <div class="wrap sec">
+      <h2 id="download-h">入手方法</h2>
+      <div class="sec-body">
+        <p>Windows ポータブル版のビルド手順は、プロジェクトの README を参照してください。</p>
+        <p><a href="../../../README.md">プロジェクトの README</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" aria-labelledby="install-h">
+    <div class="wrap sec">
+      <h2 id="install-h">インストールは 3 ステップ</h2>
+      <div class="sec-body">
+        <p class="intro">初回だけモデルのダウンロードに数分〜十数分かかります。2 回目以降はすぐに翻訳を始められます。</p>
+        <ol class="cues">
+          <li>
+            <span class="tc" aria-hidden="true">00:00:00,000 --&gt; 00:01:00,000</span>
+            <strong>ダウンロード</strong>
+            <p>上の一覧から、お使いの PC に合ったファイルをクリックします。</p>
+          </li>
+          <li>
+            <span class="tc" aria-hidden="true">00:01:00,000 --&gt; 00:02:00,000</span>
+            <strong>実行</strong>
+            <p>Windows は <code>.exe</code> を実行、macOS は <code>.dmg</code> を開いて「OpenlySub」を「アプリケーション」にドラッグします。</p>
+          </li>
+          <li>
+            <span class="tc" aria-hidden="true">00:02:00,000 --&gt; 00:15:00,000</span>
+            <strong>初回セットアップ</strong>
+            <p>起動して利用規約に同意 →「PC の性能を調べる」→「モデルをダウンロード」。終われば準備完了です。</p>
+          </li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section id="warning" aria-labelledby="warning-h">
+    <div class="wrap sec">
+      <h2 id="warning-h">警告が表示されたとき</h2>
+      <div class="sec-body">
+        <p class="intro">
+          配布しているビルドは<strong>未署名・未公証</strong>です（Windows はコード署名なし、macOS は Developer ID 署名なし・公証なしで <strong>ad-hoc 署名のみ</strong>）。
+          そのため初回起動時に OS が警告（Windows の <strong>SmartScreen / スマートスクリーン</strong>、macOS の <strong>Gatekeeper / ゲートキーパー</strong>）を出しますが、アプリ自体に問題があるという意味ではありません。
+          次の手順で起動できます。
+        </p>
+        <div class="notice">
+          <p><strong>重要:</strong> Gatekeeper（ゲートキーパー）や SmartScreen（スマートスクリーン）を<strong>システム全体で無効にしないでください</strong>。このアプリだけを個別に許可する、下記の手順を使ってください。</p>
+          <p>macOS 15 以降では右クリック →「開く」の回避操作が廃止されているため、システム設定からの操作が必要です。環境によっては「開発元を確認できません」と表示されます。</p>
+        </div>
+        <div class="two">
+          <div>
+            <h3>Windows: 「Windows によって PC が保護されました」</h3>
+            <ol class="plain">
+              <li>青い画面の <strong>「詳細情報」</strong> をクリックします。</li>
+              <li>表示された <strong>「実行」</strong> ボタンをクリックします。</li>
+            </ol>
+          </div>
+          <div>
+            <h3>macOS: 「開発元を検証できません」/「…は開いていません」</h3>
+            <ol class="plain">
+              <li>Finder で OpenlySub を<strong>右クリック（または Control キーを押しながらクリック）</strong> → <strong>「開く」</strong> → 確認ダイアログで <strong>「開く」</strong>。</li>
+              <li>それでも開かない場合は、<strong>システム設定</strong> → <strong>プライバシーとセキュリティ</strong> を開き、下部に出る「OpenlySub は…ブロックされました」の横の <strong>「このまま開く」</strong> をクリックします。</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="usage" aria-labelledby="usage-h">
+    <div class="wrap sec">
+      <h2 id="usage-h">使い方</h2>
+      <div class="sec-body">
+        <p class="intro">初回セットアップが終われば、あとはホットキーで開始・停止するだけです。</p>
+
+        <div class="block">
+          <h3>初回セットアップ</h3>
+          <p>起動して利用規約に同意し、「モデルの準備」で「PC の性能を調べる」→「モデルをダウンロード」の順に進めます（数 GB・数分〜十数分）。任意で「速度を測る」を実行できます。</p>
+          <figure>
+            <img src="../images/ui-model-setup-ja.png" width="1960" height="1840" loading="lazy" alt="「モデルの準備」画面。「PC の性能を調べる」「モデルをダウンロード」「速度を確認（任意）」の 3 段階が並び、Whisper・PLaMo・VAD の各モデルが取得済みと表示されている。">
+            <figcaption>モデルの準備。ハードウェアを判定し、ティアに合ったモデルを自動で選びます。</figcaption>
+          </figure>
+        </div>
+
+        <div class="block">
+          <h3>開始と停止</h3>
+          <p><strong>Ctrl+Shift+T</strong>（macOS は <strong>Cmd+Shift+T</strong>）で翻訳を開始・停止します。ホットキーは設定画面で変更できます。</p>
+          <p>オーバーレイはアプリの起動直後は表示されません。翻訳を開始すると表示され、停止すると最後の字幕を少し表示したあとで自動的に隠れます。トレイメニューの「Show subtitles」または設定画面の翻訳開始ボタンの上にあるトグルから、翻訳していないときでも手動で表示・非表示を切り替えられます。</p>
+          <p>音声入力は「システム音声」で PC の再生音をそのまま取り込めます。Windows は WASAPI loopback、macOS 13 以降は ScreenCaptureKit で、すべてのアプリの音声をまとめてキャプチャします（BlackHole などの仮想オーディオデバイスは不要です）。初めて使うときは、システム設定 → プライバシーとセキュリティの「画面収録とシステム音声録音」（macOS 15 以降。macOS 13〜14 は「画面収録」）で OpenlySub を許可し、アプリを再起動してください。マイク入力は Windows・macOS の両方で使えます。</p>
+          <figure>
+            <img src="../images/overlay.jpg" width="1920" height="630" loading="lazy" alt="字幕オーバーレイ。他のアプリの上に、英語の原文（小）と日本語の訳文（大）が 2 行で表示されている。">
+            <figcaption>字幕オーバーレイ。他のアプリの上に重ねて表示されます（背景はイメージ）。</figcaption>
+          </figure>
+        </div>
+
+        <div class="block">
+          <h3>トレイ常駐と終了</h3>
+          <p>アプリの実行中は、タスクトレイ / メニューバーのアイコンから「Start / Stop」「Show subtitles」「Settings」「Quit」を選べます。設定画面を閉じるとアプリは終了します。</p>
+        </div>
+
+        <div class="block">
+          <h3>設定できること</h3>
+          <ul class="settings">
+            <li><strong>音声入力</strong>: システム音声 / アプリの音声（選んだアプリだけ） / マイクと、使用するデバイス。音声入力を変更したときは、翻訳を停止してから再開すると反映されます</li>
+            <li><strong>言語</strong>: 話されている言語（自動判定または固定）、訳す言語、「すでにその言語のとき」の言語。翻訳中に変更すると、次の発話から反映されます</li>
+            <li><strong>翻訳の調整</strong>: 日本語の文体（敬体 / 常体）、用語集（1行に「原語=訳語」）、話題（翻訳のヒント）、直前の発話を文脈として使う。翻訳中に変更すると、次の発話から反映されます</li>
+            <li><strong>話者ごとの色分け</strong>（任意。翻訳の調整の中）: 話者ごとに字幕の色を変え、文の途中で別の人が話し始めたらそこで字幕を区切ります。小さなモデル2つ（約34MB）はアプリに同梱しています。オンにするとメモリ使用量が約100MB増えます。次に翻訳を開始したときから反映されます</li>
+            <li><strong>字幕の表示</strong>: 原文も表示、オーバーレイと字幕背景の色・不透明度、訳文のフォント・文字サイズ・色・太さ・行間、原文の文字サイズ・色、字幕の文字の揃え・縦位置・表示行数、字幕の更新が止まってから消えるまでの時間。行がオーバーレイに収まらないときは、右端のスクロールバーかマウスホイールでスクロールできます（ホイールは半行ずつ。クリック透過がオフのとき）。字幕の更新が続いている間は、表示行数で押し出されるまで遡れます。翻訳を停止中にこの画面を開くと、オーバーレイを表示してサンプル字幕を出し、変更をその場で確認できます</li>
+            <li><strong>クリック透過</strong>: 既定はオフ。オンにするとマウス操作が下の画面に通ります（オンの間はオーバーレイ自体は操作できません）</li>
+            <li><strong>ブラウザソース</strong>: 「字幕の表示」で「ブラウザソース用に字幕を配信する」をオンにし、表示された URL（既定 <code>http://127.0.0.1:17777/</code>）を配信ソフトの「ブラウザソース」に入れます。字幕はアプリで設定した見た目のまま背景透過で表示されます（オーバーレイ全体の背景色は付きません）。位置と大きさは配信ソフト側で調整します。ブラウザソースにカスタム CSS の欄があれば、配信だけ見た目を変えることもできます（例: <code>:root { --size: 40px !important; }</code>）。この機能は既定でオフで、この PC（127.0.0.1）からの接続だけを受け付け、接続してきた相手に字幕と見た目の設定を送ります。ポートが使われている場合は同じ場所で変更できます。</li>
+            <li><strong>履歴</strong>: 最近の字幕をテキスト / SRT で保存</li>
+            <li><strong>表示言語</strong>: 日本語 / English / 中文（繁體字・簡体字）</li>
+            <li><strong>モデルの準備</strong>: 使用する Whisper / PLaMo / VAD モデルと、Whisper / PLaMo それぞれの「実行先」（自動 / GPU / CPU。各モデルの横で選択）。VAD は常に CPU で動作します</li>
+            <li><strong>詳細設定</strong>: モデルの保存先</li>
+          </ul>
+          <figure>
+            <img src="../images/ui-settings-ja.png" width="1960" height="1508" loading="lazy" alt="設定画面の「翻訳」タブ。音声入力、言語、翻訳の調整の各設定と、最近の字幕（原文と訳文）の一覧が表示されている。">
+            <figcaption>設定画面（翻訳）。言語・翻訳の調整・最近の字幕。</figcaption>
+          </figure>
+        </div>
+
+        <div class="block">
+          <h3>新しいバージョンのお知らせ</h3>
+          <p>起動時に新しいバージョンがあるかを一度だけ確認し、あれば設定画面の上部に「新しいバージョンがあります」という通知を表示します。「リリースページを開く」でリリースページを開くか、「後で」で閉じられます（閉じると次回起動時までは再表示されません）。「情報」ページの「新しいバージョンを自動でダウンロードする」をオフにしていなければ、インストーラーをバックグラウンドでダウンロードし、完了すると通知に「終了してインストール」が表示されます。押すとインストーラーを起動してアプリを終了します。このボタンを押すまでインストールは行いません。設定がオフのときは、通知の「ダウンロード」から同じダウンロードを開始できます。</p>
+        </div>
+
+        <div class="block">
+          <p>
+            音声・文字起こし・翻訳データは外部に送信されません。テレメトリはありません。
+            通信はモデルのダウンロード、起動時に新しいリリースがあるかを確認する GitHub API への匿名のリクエスト 1 回、そして（オフにしていなければ）そのリリースのインストーラーの GitHub からのダウンロードだけです（いずれもアカウント・トークン・個人データは送信しません。失敗しても何も起きません）。
+            モデルをダウンロードした後はオフラインでも動作します。
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="uninstall" aria-labelledby="uninstall-h">
+    <div class="wrap sec">
+      <h2 id="uninstall-h">アンインストール</h2>
+      <div class="sec-body">
+        <p class="intro">アプリ本体を削除しても、ダウンロード済みのモデルと設定はフォルダに残ります。</p>
+        <div class="two">
+          <div>
+            <h3>Windows</h3>
+            <p>設定 → アプリ → インストールされているアプリ →「OpenlySub」→ アンインストール。</p>
+          </div>
+          <div>
+            <h3>macOS</h3>
+            <p>「アプリケーション」フォルダの「OpenlySub」をゴミ箱に入れます。</p>
+          </div>
+        </div>
+
+        <div class="block" style="margin-top: 24px;">
+          <h3>残るデータと完全削除</h3>
+          <div class="table-scroll">
+            <table>
+              <caption>アンインストール後に残るフォルダ（アプリの識別子は io.github.openlysub）</caption>
+              <thead>
+                <tr><th scope="col">OS</th><th scope="col">場所</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Windows</th><td><code>%APPDATA%\io.github.openlysub</code></td></tr>
+                <tr><th scope="row">macOS</th><td><code>~/Library/Application Support/io.github.openlysub</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>
+            このフォルダには、モデル（<code>models</code>）、設定（<code>settings.json</code>）、利用規約への同意（<code>terms-accepted</code>）、検出したハードウェア（<code>hardware.json</code>）が保存されます。
+            再インストール時にモデルを再ダウンロードしたくない場合は残しておき、完全に削除する場合はフォルダごと削除してください。
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="requirements" aria-labelledby="requirements-h">
+    <div class="wrap sec">
+      <h2 id="requirements-h">動作環境</h2>
+      <div class="sec-body">
+        <p class="intro">Windows x64 と macOS Apple Silicon のみに対応しています。32bit Windows、Windows on ARM、Intel Mac 版はありません。</p>
+        <div class="table-scroll">
+          <table>
+            <caption>対応 OS とハードウェア</caption>
+            <thead>
+              <tr><th scope="col">項目</th><th scope="col">Windows</th><th scope="col">macOS</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">OS</th><td>Windows 10 / 11（64bit）</td><td>macOS 13 Ventura 以降</td></tr>
+              <tr><th scope="row">CPU</th><td>x64（Intel / AMD）</td><td>Apple Silicon（M1 以降）</td></tr>
+              <tr><th scope="row">GPU</th><td>推奨: Vulkan 対応 GPU + 最新の GPU ドライバ（なくても CPU で動作）</td><td>内蔵 GPU（Metal）</td></tr>
+              <tr><th scope="row">メモリ</th><td>8GB 以上</td><td>8GB 以上</td></tr>
+              <tr><th scope="row">空き容量</th><td>初回のモデルダウンロード分（下表）</td><td>同左</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Windows 版のインストーラには <strong>Vulkan ローダー</strong>が含まれているため、Vulkan 対応 GPU やドライバがない PC でも起動し、CPU で動作します（遅くなります）。実用的な速度で動かすには <strong>Vulkan 対応 GPU と最新ドライバを推奨</strong>します。ドライバが古いと GPU が使われず、実用的な速度が出ません。
+          配布は <strong>GitHub Releases のみ</strong>です。起動時に新しいリリースがあるかを確認して通知し、オフにしていなければインストーラーをバックグラウンドでダウンロードします（インストールは操作したときだけ行います）。
+        </p>
+
+        <div class="block">
+          <h3 id="models-h">初回起動時のモデルダウンロード（数 GB）</h3>
+          <p>
+            初回セットアップで、PC の性能に合わせたモデルを Hugging Face から自動でダウンロードします。
+            <strong>Hugging Face のアカウントもトークンも不要です。</strong> 中断しても続きから再開でき、SHA-256 で検証されます。
+            モデルをダウンロードした後はオフラインでも動作します。
+          </p>
+          <div class="table-scroll">
+            <table>
+              <caption>ティアごとのダウンロード量と空き容量の目安</caption>
+              <thead>
+                <tr><th scope="col">ティア</th><th scope="col">自動で選ばれる構成</th><th scope="col">ダウンロード量</th><th scope="col">空き容量の目安</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">High</th><td>Whisper large-v3-turbo + PLaMo 3 Translate 8B</td><td class="num">約 6.9GB</td><td class="num">10GB 以上</td></tr>
+                <tr><th scope="row">Mid</th><td>Whisper large-v3-turbo (Q5_0) + PLaMo 3 Translate 2B</td><td class="num">約 2.4GB</td><td class="num">5GB 以上</td></tr>
+                <tr><th scope="row">Low</th><td>Whisper small + PLaMo 3 Translate 2B</td><td class="num">約 2.3GB</td><td class="num">5GB 以上</td></tr>
+                <tr><th scope="row">CPU</th><td>Whisper base + PLaMo 3 Translate 0.8B</td><td class="num">約 0.7GB</td><td class="num">2GB 以上</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="muted">
+            数値は <code>models.json</code> の宣言サイズの合計（Silero VAD の約 0.9MB を含む）です。初回セットアップで「PC の性能を調べる」を実行すると、ハードウェアからティアが決まりモデルが自動選択されます。設定画面では使用するモデル（Whisper / PLaMo）を個別に変更でき、それぞれの実行先（自動 / GPU / CPU。VAD は CPU 専用）も選べます。モデルや実行先の変更は、翻訳を停止して開始し直すと反映されます。検出結果は設定フォルダの <code>hardware.json</code> に保存され、次回起動時は再調査せずに表示されます。ハードウェアを変更したときは「もう一度調べる」を実行してください。
+          </p>
+          <p class="muted">
+            ティアの目安: High は VRAM 12GB 以上、Mid は VRAM 8GB、Low は VRAM 4〜6GB、CPU は GPU がない場合または VRAM 4GB 未満です（Apple Silicon はメモリ量で判定）。
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="limits" aria-labelledby="limits-h">
+    <div class="wrap sec">
+      <h2 id="limits-h">現状の制限</h2>
+      <div class="sec-body">
+        <p class="intro">現在のバージョンで分かっている制約です。今後のリリースで改善する可能性があります。</p>
+        <ul class="plain">
+          <li>配布ビルドは<strong>未署名・未公証</strong>です（Windows はコード署名なし、macOS は Developer ID 署名なし・公証なしで <strong>ad-hoc 署名のみ</strong>）。SmartScreen / Gatekeeper の警告が出ます（<a href="#warning">警告が表示されたとき</a>）。</li>
+          <li><strong>Intel Mac 版はありません。</strong>macOS は Apple Silicon（M1 以降）かつ macOS 13 以降のみです。</li>
+          <li>Windows は <strong>Vulkan 対応 GPU やドライバがなくても CPU で動作します</strong>（CPU ティアのモデルを使うため遅くなります）。実用的な速度で動かすには Vulkan 対応 GPU と最新ドライバを推奨します。</li>
+          <li>macOS のシステム音声は ScreenCaptureKit で取り込みます。初回は「画面収録とシステム音声録音」（macOS 15 以降。macOS 13〜14 は「画面収録」）の許可とアプリの再起動が必要です（<a href="#faq">FAQ</a>）。</li>
+          <li>システム音声とマイクを同時に処理する機能は未実装です。</li>
+          <li>アップデート確認は OpenlySub のリリース先を設定したビルドで有効になります。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="license" aria-labelledby="license-h">
+    <div class="wrap sec">
+      <h2 id="license-h">ライセンスと利用規約</h2>
+      <div class="sec-body">
+        <p class="intro">アプリのコードは MIT ライセンスです。翻訳モデル PLaMo 3 Translate の利用条件は PLaMo コミュニティライセンス（2026年11月9日改定）に従います。</p>
+        <div class="two">
+          <div>
+            <h3>アプリのコード</h3>
+            <p><strong>MIT ライセンス</strong>です。全文は <a href="../../LICENSE">LICENSE</a> にあります。</p>
+            <p>同梱している whisper.cpp / llama.cpp / ggml（MIT）と Windows 版の Vulkan ローダー（Apache-2.0）などのサードパーティライセンスは
+              <a href="../../THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a> にまとめています。
+              Whisper モデル（MIT）と Silero VAD（MIT）は、それぞれのライセンスに従います。</p>
+          </div>
+          <div>
+            <h3>利用規約</h3>
+            <p>初回起動時に同意が必要です。全文は
+              <a href="https://github.com/sp-yduck/overlaysubs/blob/main/licenses/overlaysubs-terms.ja.txt">OverlaySubs 利用規約</a>
+              （<a href="https://github.com/sp-yduck/overlaysubs/blob/main/licenses/overlaysubs-terms.en.txt">English</a>）にあり、アプリの「情報」からも参照できます。</p>
+            <p>翻訳モデル PLaMo 3 Translate の利用条件は
+              <a href="https://plamo.preferredai.jp/info/plamo-community-license-ja">PLaMo コミュニティライセンス</a>（Preferred Networks、2026年11月9日改定）に従います。
+              個人利用・学術利用は無償です。企業その他の組織内での利用を含む商業目的の利用には、Preferred Networks への事前登録が必要です。直近事業年度の収入または売上が10億円以下の場合は無償で、これを超える場合は別途のライセンス契約が必要です。
+              ライセンス本文は同梱せず、このページとアプリから公式ページへのリンクのみを掲載します。</p>
+            <p>改定後のライセンスでは、翻訳した字幕の公開にクレジット表示は必須ではありません。書籍・論文その他これらに類する長文の公表物では、PLaMo を翻訳に利用した旨を明示してください。字幕データをデータセット等として配布する場合は、そのデータで学習したモデルに本ライセンスが適用される旨を明示してください。</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq" aria-labelledby="faq-h">
+    <div class="wrap sec">
+      <h2 id="faq-h">よくある質問</h2>
+      <div class="sec-body faq">
+        <details>
+          <summary>GitHub を使ったことがありません。それでも入れられますか？</summary>
+          <p>入れられます。このページのダウンロードボタンからファイルを保存して実行するだけで、アカウント登録も git も Rust も必要ありません。</p>
+        </details>
+        <details>
+          <summary>Windows で「Windows によって PC が保護されました」と出て実行できません。</summary>
+          <p>未署名のビルドのため表示されます。「詳細情報」→「実行」で起動できます（<a href="#warning">警告が表示されたとき</a>）。</p>
+        </details>
+        <details>
+          <summary>macOS で「開発元を検証できません」と出て開けません。</summary>
+          <p>右クリック →「開く」を試してください。開けない場合は システム設定 → プライバシーとセキュリティ →「このまま開く」を使います（<a href="#warning">警告が表示されたとき</a>）。</p>
+        </details>
+        <details>
+          <summary>起動したのに翻訳を開始できません。</summary>
+          <p>初回セットアップが完了していません。「モデルの準備」で「PC の性能を調べる」→「モデルをダウンロード」まで進めてください。ダウンロードが終わるまで開始ボタンは使えません。手順は<a href="#usage">使い方</a>を参照してください。</p>
+        </details>
+        <details>
+          <summary>ホットキーが効きません。</summary>
+          <p>ほかのアプリが同じキーを使っている可能性があります。設定画面で既定の <code>Ctrl+Shift+T</code>（macOS は <code>Cmd+Shift+T</code>）を別の組み合わせに変更してください（<a href="#usage">使い方</a>）。</p>
+        </details>
+        <details>
+          <summary>GPU が使われていない / 動作が遅いです。</summary>
+          <p>Windows で GPU を使うには Vulkan 対応の最新 GPU ドライバが必要です（<a href="#requirements">動作環境</a>）。ない場合は CPU で動作します。設定画面で Whisper / PLaMo の「実行先」が「自動」または「GPU」になっているか確認してください。それでも遅い場合は、設定画面で使用するモデル（Whisper / PLaMo）を軽いものに変更するか、「速度を測る」を実行して 1 段下げたモデルに切り替えてください。CPU 向けのモデルでも動作しますが遅くなります。</p>
+        </details>
+        <details>
+          <summary>GPU がない PC でも動きますか？</summary>
+          <p>動きます。Windows 版のインストーラには Vulkan ローダーが含まれているため、Vulkan 対応 GPU やドライバがない PC でも起動し、CPU で動作します。「PC の性能を調べる」で選ばれる CPU ティアのモデル（Whisper base + PLaMo 0.8B）を使い、設定画面で Whisper / PLaMo の「実行先」を「CPU」にしてください（VAD は常に CPU で動作します）。動作しますが GPU より遅くなるため、リアルタイムに間に合わない場合はより小さいモデルに切り替えてください。</p>
+        </details>
+        <details>
+          <summary>macOS でシステム音声を取り込めません。</summary>
+          <p>macOS 13 以降は ScreenCaptureKit でシステム音声を取り込めます。最初にシステム設定 → プライバシーとセキュリティ →「画面収録とシステム音声録音」（macOS 15 以降。macOS 13〜14 は「画面収録」）で OpenlySub をオンにし、OpenlySub を再起動してください。オンのまま取り込めない場合は、アプリを再起動したかどうか、別の画面で許可を求められていないかを確認してください。許可しなかった場合や利用できない場合は、アプリにその旨の通知が表示されます。BlackHole などの仮想オーディオデバイスは不要です。</p>
+        </details>
+        <details>
+          <summary>オフラインでも使えますか？</summary>
+          <p>使えます。モデルのダウンロードが終わった後は、ネットワークがなくても文字起こし・翻訳が動作します。起動時のバージョン確認だけはネットワークを使いますが、確認できない場合は何も表示されず、アプリの動作に影響しません。音声・文字起こし・翻訳データは外部に送信されません。</p>
+        </details>
+        <details>
+          <summary>商用利用できますか？</summary>
+          <p>個人利用・学術利用は無償です。企業その他の組織内での利用を含む商業目的の利用は、Preferred Networks への事前登録により<a href="https://plamo.preferredai.jp/info/plamo-community-license-ja">PLaMo コミュニティライセンス</a>の下で可能です。直近事業年度の収入または売上が10億円以下の場合は無償で、これを超える場合は別途のライセンス契約が必要です。アプリのコード自体は MIT ライセンスです。詳細は<a href="#license">ライセンスと利用規約</a>を参照してください。</p>
+        </details>
+        <details>
+          <summary>アンインストール方法を教えてください。</summary>
+          <p>Windows は 設定 → アプリ → インストールされているアプリ →「OpenlySub」→ アンインストール。macOS は「アプリケーション」フォルダの OpenlySub をゴミ箱に入れます。モデルと設定はフォルダに残るため、完全に削除する場合は手動で削除してください。詳しくは<a href="#uninstall">アンインストール</a>を参照してください。</p>
+        </details>
+        <details>
+          <summary>クリック透過をオンにしたらオーバーレイを操作できなくなりました。</summary>
+          <p>クリック透過がオンの間は、マウス操作が下の画面に通るためオーバーレイ自体は操作できません。設定画面の「字幕の表示」でクリック透過をオフにし、翻訳開始ボタンの上のトグルでオーバーレイを表示してからドラッグして位置を調整してください（<a href="#usage">使い方</a>）。</p>
+        </details>
+        <details>
+          <summary>新しいバージョンに更新するには？</summary>
+          <p><a href="../../../README.md">プロジェクトの README</a></p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="dark">
+  <div class="wrap">
+    <ul class="foot-links">
+      <li><a href="https://github.com/sp-yduck/overlaysubs">上流の OverlaySubs リポジトリ</a></li>
+      <li><a href="../../README.ja.md">README（日本語）</a></li>
+      <li><a href="../../README.md">README (English)</a></li>
+      <li><a href="https://github.com/sp-yduck/overlaysubs/blob/main/licenses/overlaysubs-terms.ja.txt">利用規約</a></li>
+      <li><a href="../../LICENSE">MIT License</a></li>
+      <li><a href="../../RELEASING.md">リリース手順（管理者向け）</a></li>
+      <li><a href="../../THIRD_PARTY_NOTICES.md">サードパーティライセンス</a></li>
+    </ul>
+    <p class="credit">Built with PLaMo.</p>
+    <p>
+      アプリのコードは MIT ライセンスです。翻訳モデル PLaMo 3 Translate は
+      <a href="https://plamo.preferredai.jp/info/plamo-community-license-ja">PLaMo コミュニティライセンス</a>
+      （Preferred Networks、2026年11月9日改定）に従います。
+      同梱している whisper.cpp / llama.cpp / ggml などのサードパーティライセンスは
+      <a href="../../THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a> にまとめています。
+    </p>
+    <p>OpenlySub 0.9.0。© 2026 OverlaySubs and OpenlySub contributors。</p>
+  </div>
+</footer>
+</body>
+</html>
