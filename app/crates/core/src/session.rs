@@ -244,6 +244,8 @@ pub struct Session {
     review_audio: Option<Vec<(usize, Range<usize>)>>,
     history: Vec<(String, String)>,
     next_id: u64,
+    /// Last visible Traditional Chinese draft for next_id.
+    draft_zh_hant: Option<String>,
     pos_ms: u64,
     /// Commit sentences before the endpointer's final (see `handle`). On by default.
     pub early_commit: bool,
@@ -278,7 +280,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(cfg: SessionConfig) -> Self {
-        Self { cfg, entries: vec![], review_audio: None, history: vec![], next_id: 0, pos_ms: 0, early_commit: true, early_commits: 0, speaker_commit: false, speaker_commits: 0, pending_turn: None, vetoed_turn: None, committed: 0, prev: None, overlap: None, split_tail: None, embedder: None, segmenter: None, segment_s: 0.0, speakers: Clusterer::default(), embed_s: 0.0 }
+        Self { cfg, entries: vec![], review_audio: None, history: vec![], next_id: 0, draft_zh_hant: None, pos_ms: 0, early_commit: true, early_commits: 0, speaker_commit: false, speaker_commits: 0, pending_turn: None, vetoed_turn: None, committed: 0, prev: None, overlap: None, split_tail: None, embedder: None, segmenter: None, segment_s: 0.0, speakers: Clusterer::default(), embed_s: 0.0 }
     }
 
     pub fn retain_review_audio(&mut self) {
@@ -468,6 +470,11 @@ impl Session {
         }
         let translation = self.translate(&text, &t.lang, mt, &mut |_| {})?;
         if has_words(&translation) {
+            let zh_hant = self.target_lang(&t.lang) == "zh-hant";
+            if zh_hant && self.draft_zh_hant.as_ref().is_some_and(|draft| !translation.starts_with(draft)) {
+                return Ok(());
+            }
+            self.draft_zh_hant = zh_hant.then(|| translation.clone());
             let speaker = self.draft_speaker(&pcm[draft_from.min(pcm.len())..]);
             let color = speaker.and_then(|s| self.speakers.color(s));
             emit(Caption { id: self.next_id, stage: Stage::Partial, lang: t.lang, source: text, translation, speaker, color });
@@ -572,10 +579,17 @@ impl Session {
         self.committed
     }
 
-    fn translate(&self, text: &str, lang: &str, mt: &mut dyn Translator, on_piece: &mut dyn FnMut(&str)) -> Result<String, String> {
+    fn target_lang(&self, lang: &str) -> &str {
         // Whisper reports "zh" while PLaMo's target codes are "zh-hans" / "zh-hant", so compare the base language.
-        let base = |code: &str| code.split('-').next().unwrap_or(code).to_string();
-        let target = if base(lang) == base(&self.cfg.target_lang) { &self.cfg.alt_target_lang } else { &self.cfg.target_lang };
+        if lang.split('-').next() == self.cfg.target_lang.split('-').next() {
+            &self.cfg.alt_target_lang
+        } else {
+            &self.cfg.target_lang
+        }
+    }
+
+    fn translate(&self, text: &str, lang: &str, mt: &mut dyn Translator, on_piece: &mut dyn FnMut(&str)) -> Result<String, String> {
+        let target = self.target_lang(lang);
         // Only matching entries, so a long glossary neither bloats the prompt nor leaks unrelated terms.
         let glossary: Vec<_> = self.cfg.glossary.iter().filter(|(s, _)| text.contains(s.as_str())).cloned().collect();
         let req = TranslateRequest {
@@ -616,14 +630,18 @@ impl Session {
             let to = start_ms + span * done as u64 / total as u64;
             let color = speaker.and_then(|s| self.speakers.color(s));
             let mut cap = Caption { id: self.next_id, stage: Stage::Streaming, lang: lang.clone(), source, translation: String::new(), speaker, color };
+            let hold_draft = self.draft_zh_hant.is_some() && self.target_lang(&lang) == "zh-hant";
             let mut acc = String::new();
             cap.translation = self.translate(&cap.source, &cap.lang, mt, &mut |piece| {
-                acc.push_str(piece);
-                emit(Caption { translation: acc.clone(), ..cap.clone() });
+                if !hold_draft {
+                    acc.push_str(piece);
+                    emit(Caption { translation: acc.clone(), ..cap.clone() });
+                }
             })?;
             cap.stage = Stage::Final;
             emit(cap.clone());
             self.next_id += 1;
+            self.draft_zh_hant = None;
             if let Some(spans) = &mut self.review_audio {
                 if seg_start < seg_end {
                     spans.push((self.entries.len(), audio.start + seg_start..audio.start + seg_end));
@@ -724,6 +742,30 @@ mod tests {
             on(out);
             Ok(out.into())
         }
+    }
+
+    #[test]
+    fn traditional_chinese_draft_grows_until_the_final_can_replace_it() {
+        let cfg = SessionConfig { target_lang: "en".into(), alt_target_lang: "zh-hant".into(), ..Default::default() };
+        let mut s = Session::new(cfg);
+        let mut a = asr(vec!["At the", "At the station", "At the train station", "Near the station.", "Next line."]);
+        let mut mt = ScriptMt(vec!["在車站", "在車站東口", "靠近車站", "在車站附近。", "下一句。"]);
+        let mut caps = vec![];
+        for _ in 0..3 {
+            s.handle(Event::Partial { pcm: vec![0.0; SEC], start: 0 }, &mut a, &mut mt, &mut |c| caps.push(c)).unwrap();
+        }
+        for _ in 0..2 {
+            s.handle(Event::Final { pcm: vec![0.0; SEC], start: 0 }, &mut a, &mut mt, &mut |c| caps.push(c)).unwrap();
+        }
+        let shown: Vec<_> = caps.iter().map(|c| (c.id, c.stage, c.translation.as_str())).collect();
+        assert_eq!(shown, [
+            (0, Stage::Partial, "在車站"),
+            (0, Stage::Partial, "在車站東口"),
+            (0, Stage::Final, "在車站附近。"),
+            (1, Stage::Streaming, "下一句。"),
+            (1, Stage::Final, "下一句。"),
+        ]);
+        assert_eq!(s.entries[0].translation, "在車站附近。");
     }
 
     #[test]

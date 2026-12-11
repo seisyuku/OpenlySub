@@ -182,10 +182,7 @@ function modelRow(kind, key) {
   const s = snap.settings.selection;
   const list = snap.registry.models.filter((m) => m.kind === kind);
   const cur = model(s[key]);
-  const localOptions = opts(list.map((m) => [m.id, `${m.label} · ${gb(m.size)}${snap.downloaded.includes(m.id) ? " ✓" : ""}`]), s[key]);
-  const apiOption = kind === "asr" || kind === "translator"
-    ? `<option value="" data-network-api>${esc(t("custom_network_api"))}</option>`
-    : "";
+  const options = opts(list.map((m) => [m.id, `${m.label} · ${gb(m.size)}${snap.downloaded.includes(m.id) ? " ✓" : ""}`]), s[key]);
   const have = snap.downloaded.includes(cur.id);
   const p = progress[cur.id];
   const status = have
@@ -194,7 +191,7 @@ function modelRow(kind, key) {
       ? progressView(p)
       : `<span class="muted">${t("missing")} · ${gb(cur.size)}</span>`;
   return `<div class="mrow">
-    ${select(t(kind), `selection.${key}`, localOptions + apiOption)}
+    ${select(t(kind), `selection.${key}`, options)}
     ${deviceRow(kind, key)}
     <div class="mstatus" data-mstatus="${esc(cur.id)}">${status}</div></div>`;
 }
@@ -643,11 +640,6 @@ document.addEventListener("change", (ev) => {
   }
   const k = el.dataset.k;
   if (!k) return;
-  if (el.selectedOptions?.[0]?.hasAttribute("data-network-api")) {
-    el.value = get(snap.settings, k);
-    toast(t("custom_network_api_unavailable"));
-    return;
-  }
   if (el.dataset.live) { applyAppearance(el); flushAppearance(); return; }
   const type = el.dataset.t;
   let v = el.value;

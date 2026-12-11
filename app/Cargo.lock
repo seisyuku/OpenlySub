@@ -2887,6 +2887,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "wasapi",
  "whisper-rs",
+ "whisper-rs-sys",
  "windows",
 ]
 

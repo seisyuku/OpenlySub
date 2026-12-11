@@ -22,6 +22,8 @@ serde_json = "1"
 cpal = "0.18"
 # log_backend: whisper.cpp's own messages go to the `log` crate, and from there to the log file.
 whisper-rs = { version = "0.16", features = ["log_backend"] }
+# Query the same ggml device registry used by Whisper's Vulkan backend.
+whisper-rs-sys = { version = "0.15", optional = true }
 # shortcut: crates.io 0.1.161 predates the plamo3 tokenizer; move back to a release once one includes it.
 llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "0364f5da1c6a6ee37f507031f116ce4a09b28594", features = ["dynamic-link"] }
 # Only for llama_log_set: llama-cpp-2 can drop llama.cpp's messages or send them to `tracing`, not to `log`.
@@ -53,7 +55,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [features]
-vulkan = ["whisper-rs/vulkan", "llama-cpp-2/vulkan"]
+vulkan = ["whisper-rs/vulkan", "dep:whisper-rs-sys", "llama-cpp-2/vulkan"]
 cuda = ["whisper-rs/cuda", "llama-cpp-2/cuda"]
 metal = ["whisper-rs/metal", "llama-cpp-2/metal"]
 diarize = ["dep:sherpa-onnx", "dep:ort"]

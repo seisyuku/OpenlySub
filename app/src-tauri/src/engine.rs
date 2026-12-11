@@ -60,6 +60,12 @@ impl Whisper {
         install_log_hooks();
         let mut p = WhisperContextParameters::default();
         p.use_gpu(use_gpu);
+        #[cfg(feature = "vulkan")]
+        if use_gpu {
+            if let Some(device) = preferred_vulkan_device() {
+                p.gpu_device(device);
+            }
+        }
         let preset = model.file_name().and_then(|f| dtw_preset(&f.to_string_lossy()));
         let dtw = preset.is_some();
         if let Some(model_preset) = preset {
@@ -67,6 +73,37 @@ impl Whisper {
         }
         let ctx = WhisperContext::new_with_params(model, p).map_err(|e| e.to_string())?;
         Ok(Self { ctx, vad_path: vad.to_string_lossy().into_owned(), threads: threads.min(8) as i32, dtw })
+    }
+}
+
+#[cfg(feature = "vulkan")]
+fn preferred_vulkan_device() -> Option<i32> {
+    use std::cmp::Reverse;
+    use whisper_rs_sys as sys;
+    use sys::{
+        ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU as DISCRETE,
+        ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU as INTEGRATED,
+    };
+
+    // whisper.cpp counts only GPU and iGPU entries when interpreting gpu_device.
+    // Its registry owns these device pointers and their description strings.
+    unsafe {
+        let (index, (device, kind)) = (0..sys::ggml_backend_dev_count())
+            .map(|i| sys::ggml_backend_dev_get(i))
+            .filter_map(|device| {
+                let kind = sys::ggml_backend_dev_type(device);
+                matches!(kind, DISCRETE | INTEGRATED).then_some((device, kind))
+            })
+            .enumerate()
+            .min_by_key(|(index, (device, kind))| {
+                let (mut free, mut total) = (0, 0);
+                sys::ggml_backend_dev_memory(*device, &mut free, &mut total);
+                (*kind == INTEGRATED, Reverse(total), *index)
+            })?;
+        let name = CStr::from_ptr(sys::ggml_backend_dev_description(device)).to_string_lossy();
+        let kind = if kind == DISCRETE { "discrete" } else { "integrated" };
+        log::info!("Whisper Vulkan device {index}: {name} ({kind})");
+        i32::try_from(index).ok()
     }
 }
 
