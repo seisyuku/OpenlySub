@@ -1,6 +1,6 @@
 use base64::Engine as _;
 use openlysub_core::endpoint::RATE;
-use openlysub_core::session::{Asr, Transcript};
+use openlysub_core::session::{Asr, Transcript, WordTimes};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -42,7 +42,7 @@ impl Speech {
 impl Asr for Speech {
     fn transcribe(&mut self, pcm: &[f32], _lang: Option<&str>, _prompt: &str) -> Result<Transcript, String> {
         if pcm.is_empty() {
-            return Ok(Transcript { text: String::new(), lang: "ja".into(), word_ends: vec![] });
+            return Ok(Transcript { text: String::new(), lang: "ja".into(), word_ends: vec![], word_starts: vec![] });
         }
         let request = json!({
             "type": "transcribe",
@@ -65,29 +65,33 @@ impl Asr for Speech {
         let text = reply["text"].as_str().ok_or("speech.cpp response has no transcript")?.to_string();
         let lang = reply["languages"].get(0).and_then(Value::as_str).unwrap_or("ja");
         let lang = lang.split('-').next().unwrap_or("ja").to_owned();
-        let word_ends = token_ends(&text, &reply["tokens"], pcm.len());
-        Ok(Transcript { text, lang, word_ends })
+        let (word_starts, word_ends) = token_times(&text, &reply["tokens"], pcm.len());
+        Ok(Transcript { text, lang, word_ends, word_starts })
     }
 }
 
 // Reuse native timestamps only when tokens reconstruct the transcript exactly.
-fn token_ends(text: &str, tokens: &Value, samples: usize) -> Vec<(usize, usize)> {
-    let Some(tokens) = tokens.as_array() else { return Vec::new() };
+fn token_times(text: &str, tokens: &Value, samples: usize) -> (WordTimes, WordTimes) {
+    let Some(tokens) = tokens.as_array() else { return (vec![], vec![]) };
     let mut offset = 0;
-    let mut ends = Vec::new();
+    let (mut starts, mut ends) = (vec![], vec![]);
+    let sample = |t: &Value| t.as_f64().filter(|t| *t >= 0.0).map(|t| ((t * RATE as f64).round() as usize).min(samples));
     for token in tokens {
-        let Some(piece) = token["text"].as_str() else { return Vec::new() };
+        let Some(piece) = token["text"].as_str() else { return (vec![], vec![]) };
         if !text[offset..].starts_with(piece) {
-            return Vec::new();
+            return (vec![], vec![]);
         }
-        offset += piece.len();
-        if let Some(end) = token["end"].as_f64().filter(|end| *end >= 0.0) {
-            if !piece.is_empty() {
-                ends.push((offset, ((end * RATE as f64).round() as usize).min(samples)));
+        if !piece.is_empty() {
+            if let Some(start) = sample(&token["start"]) {
+                starts.push((offset, start));
+            }
+            if let Some(end) = sample(&token["end"]) {
+                ends.push((offset + piece.len(), end));
             }
         }
+        offset += piece.len();
     }
-    if offset == text.len() { ends } else { Vec::new() }
+    if offset == text.len() { (starts, ends) } else { (vec![], vec![]) }
 }
 
 struct Worker {
@@ -192,7 +196,7 @@ mod tests {
     #[test]
     fn native_timestamps_use_utf8_offsets_only_for_matching_tokens() {
         let tokens = json!([{"text":"台","end":0.10},{"text":"灣","end":0.20}]);
-        assert_eq!(token_ends("台灣", &tokens, RATE), [(3,1600), (6,3200)]);
-        assert!(token_ends("台湾", &tokens, RATE).is_empty());
+        assert_eq!(token_times("台灣", &tokens, RATE).1, [(3,1600), (6,3200)]);
+        assert!(token_times("台湾", &tokens, RATE).1.is_empty());
     }
 }

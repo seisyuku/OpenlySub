@@ -101,6 +101,7 @@ fn main() {
     }
 
     println!("cargo:rerun-if-changed=wrapper.h");
+    println!("cargo:rerun-if-changed=whisper.cpp/src/whisper.cpp");
 
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let whisper_root = out.join("whisper.cpp");
@@ -115,6 +116,8 @@ fn main() {
             )
         });
     }
+    std::fs::copy("whisper.cpp/src/whisper.cpp", whisper_root.join("src/whisper.cpp"))
+        .expect("Failed to refresh the vendored Whisper source");
 
     if env::var("WHISPER_DONT_GENERATE_BINDINGS").is_ok() {
         let _: u64 = std::fs::copy("src/bindings.rs", out.join("bindings.rs"))

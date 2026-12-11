@@ -8039,7 +8039,13 @@ whisper_token whisper_full_get_token_id(struct whisper_context * ctx, int i_segm
 }
 
 struct whisper_token_data whisper_full_get_token_data_from_state(struct whisper_state * state, int i_segment, int i_token) {
-    return state->result_all[i_segment].tokens[i_token];
+    auto token = state->result_all[i_segment].tokens[i_token];
+    // DTW is computed on the audio with silence removed. The app compares it to speaker
+    // changes measured in the original PCM, just as it does with segment timestamps.
+    if (token.t_dtw >= 0 && state->has_vad_segments) {
+        token.t_dtw = map_processed_to_original_time(token.t_dtw, state->vad_mapping_table);
+    }
+    return token;
 }
 
 struct whisper_token_data whisper_full_get_token_data(struct whisper_context * ctx, int i_segment, int i_token) {

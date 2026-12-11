@@ -167,14 +167,13 @@ impl Asr for Whisper {
         let (mut raw, mut ends) = (Vec::new(), vec![]);
         for seg in (0..st.full_n_segments()).filter_map(|i| st.get_segment(i)) {
             raw.extend_from_slice(seg.to_bytes().map_err(|e| e.to_string())?);
-            // whisper.cpp's own estimate puts a sentence-final "。" and every token after it at the end of the
-            // audio, so an early commit cut into the next sentence and lost its first words (#84); DTW times are
-            // right there. They are not mapped past the silence whisper.cpp's VAD removed, so they can only be
-            // early: the cut moves earlier and more audio is heard again, none is lost.
+            // DTW aligns tokens around punctuation, where whisper.cpp's segment estimates can put words at
+            // the end of the audio (#84). The vendored accessor maps DTW back to the input PCM after VAD.
             let last_text = (0..seg.n_tokens()).rev().filter_map(|k| seg.get_token(k)).map(|t| t.token_data()).find(|d| d.id < eot);
             let dtw = last_text.filter(|_| self.dtw).map(|d| d.t_dtw).filter(|&t| t >= 0);
             // Centiseconds into `pcm` -> samples.
-            ends.push((raw.len(), (dtw.unwrap_or_else(|| seg.end_timestamp()).max(0) as usize * 160).min(pcm.len())));
+            let samples = |cs: i64| (cs.max(0) as usize * 160).min(pcm.len());
+            ends.push((raw.len(), samples(dtw.unwrap_or_else(|| seg.end_timestamp())), dtw.map(samples)));
         }
         let raw = String::from_utf8_lossy(&raw).into_owned();
         let lang = whisper_rs::get_lang_str(st.full_lang_id_from_state()).unwrap_or("en").to_string();
@@ -183,8 +182,22 @@ impl Asr for Whisper {
         let word_end = |o: usize| raw.is_char_boundary(o) && (unspaced || raw[o..].chars().next().is_none_or(char::is_whitespace));
         let lead = raw.len() - raw.trim_start().len();
         let text = raw.trim().to_string();
-        let word_ends = ends.into_iter().filter(|&(o, _)| o > lead && word_end(o)).map(|(o, t)| ((o - lead).min(text.len()), t)).collect();
-        Ok(Transcript { text, lang, word_ends })
+        let (mut word_ends, mut word_starts) = (vec![], vec![]);
+        let mut begin = lead;
+        let mut onset = None;
+        for (o, time, dtw) in ends.into_iter().filter(|&(o, _, _)| o > lead) {
+            onset = onset.or(dtw);
+            if !word_end(o) {
+                continue;
+            }
+            let word = &raw[begin..o];
+            if let Some(at) = onset.take().filter(|_| word.chars().any(char::is_alphanumeric)) {
+                word_starts.push((o - word.trim_start().len() - lead, at));
+            }
+            word_ends.push(((o - lead).min(text.len()), time));
+            begin = o;
+        }
+        Ok(Transcript { text, lang, word_ends, word_starts })
     }
 }
 

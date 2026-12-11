@@ -815,8 +815,8 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
 }
 
 /// Speaker colors (`diarize` builds, the setting on): the speaker embedding model labels each sentence's
-/// speaker, and the segmentation model finds where the speaker changes inside a draft so the caption is cut
-/// there. Both ship with the app (resources, `speaker-models/`); a copy in the models folder is used when the
+/// speaker, and the segmentation model finds where to divide jointly recognized text at finalization.
+/// Both ship with the app (resources, `speaker-models/`); a copy in the models folder is used when the
 /// resources lack one (a development build without `scripts/stage-speaker-models.py`). With either missing or
 /// failing to load, captions have no speaker, as with the setting off.
 #[cfg(feature = "diarize")]

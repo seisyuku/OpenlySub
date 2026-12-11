@@ -2,8 +2,8 @@
 
 ## whisper-rs-sys 0.15.0
 
-`vendor/whisper-rs-sys` is the published `whisper-rs-sys` 0.15.0 crate (from crates.io) with one
-patch, applied to `whisper.cpp/src/whisper.cpp`:
+`vendor/whisper-rs-sys` is the published `whisper-rs-sys` 0.15.0 crate (from crates.io) with
+local patches in `whisper.cpp/src/whisper.cpp`. The short-window DTW fix is:
 
 ```diff
 -    WHISPER_ASSERT(filter_width < a->ne[2]);
@@ -31,7 +31,13 @@ The patch narrows the filter for such windows instead of aborting.
 `crates/core/tests/vendored_whisper_cpp.rs` fails if the patch is missing, so a future refresh of the
 vendored sources cannot silently drop it.
 
-To remove this vendoring, once a released `whisper-rs-sys` bundles whisper.cpp v1.9.6 or newer:
+The state-based token accessor also maps DTW timestamps through Whisper's VAD time map.
+Speaker segmentation runs on the original PCM, so both sets of timestamps must use that
+timeline to divide a transcript at a change of voice. The build script refreshes this source
+when Cargo reuses its CMake directory.
+
+To remove this vendoring, first verify that the released binding includes the short-window fix
+and still reports DTW times in the original audio timeline. Then:
 
 1. delete `vendor/whisper-rs-sys` and the `[patch.crates-io]` section in the root `Cargo.toml`;
 2. delete `crates/core/tests/vendored_whisper_cpp.rs`;

@@ -103,6 +103,19 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+/// Pairwise evidence of a change, independent of the rolling speaker centroids.
+pub(crate) fn voice_similarity(a: &[f32], b: &[f32]) -> Option<f32> {
+    if a.len() != b.len() {
+        return None;
+    }
+    let norm = (dot(a, a) * dot(b, b)).sqrt();
+    if !norm.is_finite() || norm <= 1e-12 {
+        return None;
+    }
+    let similarity = dot(a, b) / norm;
+    similarity.is_finite().then_some(similarity)
+}
+
 #[derive(Debug, Clone)]
 struct Speaker {
     id: u32,

@@ -6,11 +6,15 @@ use std::ops::Range;
 use crate::speaker::{Clusterer, Embedder, Segmenter};
 use serde::{Deserialize, Serialize};
 
+pub type WordTimes = Vec<(usize, usize)>;
+
 pub struct Transcript {
     pub text: String,
     pub lang: String,
     /// Where words end: (byte offset in `text`, sample offset in the audio). May be empty.
-    pub word_ends: Vec<(usize, usize)>,
+    pub word_ends: WordTimes,
+    /// (Byte offset before a word or unspaced token, sample of its onset in the input PCM).
+    pub word_starts: WordTimes,
 }
 
 /// Byte offsets where words end: before a space or the end and, as Japanese and Chinese have no spaces,
@@ -251,14 +255,10 @@ pub struct Session {
     pub early_commit: bool,
     /// How many times sentences were committed before the final.
     pub early_commits: usize,
-    /// Commit at a change of speaker inside a draft (needs an embedder). Off by default.
+    /// Separate confirmed speakers inside a jointly transcribed utterance at finalization.
     pub speaker_commit: bool,
     /// How many times that happened.
     pub speaker_commits: usize,
-    /// Stream position of the speaker change the previous partial found, to be confirmed by the next.
-    pending_turn: Option<usize>,
-    /// A confirmed change whose two sides sounded like the same speaker: not cut, and not checked again.
-    vetoed_turn: Option<usize>,
     /// Stream position (samples) before which the audio is committed and no longer transcribed.
     committed: usize,
     /// The previous partial's text.
@@ -280,7 +280,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(cfg: SessionConfig) -> Self {
-        Self { cfg, entries: vec![], review_audio: None, history: vec![], next_id: 0, draft_zh_hant: None, pos_ms: 0, early_commit: true, early_commits: 0, speaker_commit: false, speaker_commits: 0, pending_turn: None, vetoed_turn: None, committed: 0, prev: None, overlap: None, split_tail: None, embedder: None, segmenter: None, segment_s: 0.0, speakers: Clusterer::default(), embed_s: 0.0 }
+        Self { cfg, entries: vec![], review_audio: None, history: vec![], next_id: 0, draft_zh_hant: None, pos_ms: 0, early_commit: true, early_commits: 0, speaker_commit: false, speaker_commits: 0, committed: 0, prev: None, overlap: None, split_tail: None, embedder: None, segmenter: None, segment_s: 0.0, speakers: Clusterer::default(), embed_s: 0.0 }
     }
 
     pub fn retain_review_audio(&mut self) {
@@ -359,7 +359,7 @@ impl Session {
         if is_hallucination(&t.text) {
             return Ok(());
         }
-        let (mut text, mut word_ends) = (t.text, t.word_ends);
+        let (mut text, mut word_ends, mut word_starts) = (t.text, t.word_ends, t.word_starts);
         // Audio before this belongs to words already emitted in a prior caption.
         let mut skip = 0;
         if repeated > 0 || self.overlap.is_some() {
@@ -368,11 +368,20 @@ impl Session {
             let rest = remaining[cut_overlap..].trim_start().to_string();
             let cut = text.len() - rest.len();
             skip = word_ends.iter().filter(|&&(o, _)| o <= cut && cut > 0).map(|&(_, t)| t).max().unwrap_or(0);
-            word_ends = word_ends.into_iter().filter(|&(o, _)| o > cut).map(|(o, t)| (o - cut, t)).collect();
+            word_ends.retain_mut(|(o, _)| {
+                if *o <= cut { return false; }
+                *o -= cut;
+                true
+            });
+            word_starts.retain_mut(|(o, _)| {
+                if *o < cut { return false; }
+                *o -= cut;
+                true
+            });
             text = rest;
         }
         if fin {
-            (self.overlap, self.prev, self.pending_turn, self.vetoed_turn) = (None, None, None, None);
+            (self.overlap, self.prev) = (None, None);
         }
         if !has_words(&text) {
             return Ok(());
@@ -381,7 +390,28 @@ impl Session {
         let pos_ms = self.pos_ms;
         let ago = move |samples: usize| pos_ms.saturating_sub((samples * 1000 / RATE) as u64);
         let start_ms = ago(pcm.len());
+        let detect_speakers = split_overlap == 0 && self.speaker_commit && self.embedder.is_some() && !word_starts.is_empty();
         if fin {
+            // Keep both voices in one Whisper decode. Run segmentation only once the
+            // endpoint arrives, then use the embeddings as an independent confirmation.
+            if detect_speakers {
+                if let Some((change, b)) = self.detect_turn(&pcm, skip).and_then(|turn| {
+                    self.confirm_speaker_cut(&pcm, skip, turn, &text, &word_starts).map(|b| (turn.0, b))
+                }) {
+                    let (head, tail) = text.split_at(b);
+                    let head_words: WordTimes = word_ends.iter().copied().filter(|&(o, _)| o <= b).collect();
+                    let tail_words: WordTimes = word_ends.iter().copied().filter(|&(o, _)| o > b)
+                        .map(|(o, sample)| (o - b, sample.saturating_sub(change))).collect();
+                    let boundary_ms = ago(pcm.len() - change);
+                    let head_audio = Audio { start, pcm: &pcm[..change], skip, word_ends: &head_words };
+                    let tail_audio = Audio { start: start + change, pcm: &pcm[change..], skip: 0, word_ends: &tail_words };
+                    self.finalize(head.trim_end().to_owned(), t.lang.clone(), start_ms, boundary_ms, head_audio, mt, emit)?;
+                    self.finalize(tail.to_owned(), t.lang, boundary_ms, self.pos_ms, tail_audio, mt, emit)?;
+                    self.speaker_commits += 1;
+                    log::info!("speaker change finalized within one transcript");
+                    return Ok(());
+                }
+            }
             let split_tail = if split_overlap > 0 {
                 let boundary = pcm.len().saturating_sub(split_overlap);
                 word_ends.iter().rev().find(|&&(o, at)| at <= boundary && o < text.len())
@@ -397,52 +427,16 @@ impl Session {
         let mut draft_from = skip;
         let prev = self.prev.take().filter(|_| self.early_commit);
         let stable = prev.and_then(|prev| stable_head(&prev, &text, &word_ends)).filter(|&(_, end)| end > 0 && end <= pcm.len());
-        // Someone else started talking before the sentence ended (no full stop, no pause): their first words
-        // start a new caption, and what came before is committed as the previous speaker's.
-        // A change is acted on only when two partials in a row put it in the same place (within half a second).
-        let turn = match stable {
-            None if self.speaker_commit && self.segmenter.is_some() && self.embedder.is_some() => {
-                // The change point itself must be found twice in a row (within half a second); the cut is then
-                // taken from the first partial whose words allow one. Whisper often leaves the previous
-                // speaker's words out of a partial (or gives them odd times), so requiring the cut itself twice
-                // missed real changes.
-                let pending = self.pending_turn.filter(|&p| p >= start).map(|p| p - start);
-                let (mut change, cut) = self.voice_change(&pcm, draft_from, pending, &text, &word_ends);
-                if change.is_some_and(|c| self.vetoed_turn.is_some_and(|v| v.abs_diff(start + c) <= RATE)) {
-                    change = None;
-                }
-                let mut confirmed = change.is_some_and(|c| pending.is_some_and(|p| p.abs_diff(c) <= RATE / 2));
-                // The segmenter also hears changes inside one speaker's turn (a change of tone, telephone audio):
-                // cut only when the two sides sound like different speakers to the embedder.
-                if let (true, Some(c), Some(_)) = (confirmed, change, cut) {
-                    if self.same_speaker_around(&pcm, draft_from, c) {
-                        self.vetoed_turn = Some(start + c);
-                        (change, confirmed) = (None, false);
-                    }
-                }
-                match change {
-                    // Keep the first place it was heard, so a change that drifts a little stays confirmed.
-                    Some(c) if !confirmed => self.pending_turn = Some(start + c),
-                    None => self.pending_turn = None,
-                    _ => {}
-                }
-                if confirmed { cut.filter(|&(_, end)| draft_from < end && end <= pcm.len()) } else { None }
-            }
-            _ => None,
-        };
-        if let Some((b, end)) = stable.or(turn) {
+        // Protect a possible turn from the existing early sentence commit. Ordinary
+        // draft updates do not need to run the segmentation model.
+        let stable = stable.filter(|_| !detect_speakers || self.detect_turn(&pcm, skip).is_none());
+        if let Some((b, end)) = stable {
             let (head, tail) = (text[..b].trim().to_string(), text[b..].trim().to_string());
-            let head_words: Vec<_> = word_ends.iter().copied().filter(|&(o, _)| o <= b).collect();
+            let head_words: WordTimes = word_ends.iter().copied().filter(|&(o, _)| o <= b).collect();
             let audio = Audio { start, pcm: &pcm[..end], skip, word_ends: &head_words };
             self.finalize(head.clone(), t.lang.clone(), start_ms, ago(pcm.len() - end), audio, mt, emit)?;
             let cut = end.saturating_sub(RATE);
-            if stable.is_none() {
-                // A change of speaker: cut right there. Hearing a second again only works when the words are
-                // transcribed the same both times, which mid-sentence they often were not (lost and doubled words).
-                self.overlap = None;
-                self.committed = start + end;
-                self.pending_turn = None;
-            } else if cut > 0 {
+            if cut > 0 {
                 // The committed words after the cut are heard again.
                 let from = word_ends.iter().rfind(|&&(o, t)| t <= cut && o <= b).map_or(0, |&(o, _)| o);
                 self.overlap = Some(text[from..b].trim().to_string());
@@ -454,10 +448,7 @@ impl Session {
                     None => head,
                 });
             }
-            match stable {
-                Some(_) => self.early_commits += 1,
-                None => self.speaker_commits += 1,
-            }
+            self.early_commits += 1;
             draft_from = end;
             text = tail;
         }
@@ -482,64 +473,65 @@ impl Session {
         Ok(())
     }
 
-    /// Where the speaker changes in a draft, from the segmenter over its last 10 s (reaching back to keep a pending change
-    /// and 3 s before it in view): the main voice changes to one that then talks at least 1.5 s, after at least
-    /// 0.5 s of the previous one. Returns the change (sample in `pcm`) and the cut: the end of the last word ending
-    /// by 0.2 s after the change. A cut is refused when the words before it are too few for how long the previous
-    /// voice talked (under one word, or three characters without spaces, per second): Whisper left that voice's
-    /// words out, and cutting would drop their audio.
-    fn voice_change(&mut self, pcm: &[f32], from: usize, pending: Option<usize>, text: &str, word_ends: &[(usize, usize)]) -> (Option<usize>, Option<(usize, usize)>) {
-        const SCAN: usize = 10 * RATE;
-        const MIN_NEW: usize = 3 * RATE / 2;
-        const MIN_OLD: usize = RATE / 2;
-        let from = from.min(pcm.len());
-        if pcm.len() - from < MIN_OLD + MIN_NEW || self.segmenter.is_none() {
-            return (None, None);
+    /// A candidate change in the part which is still open, in original PCM samples.
+    fn detect_turn(&mut self, pcm: &[f32], from: usize) -> Option<(usize, usize)> {
+        const MIN_VOICE: usize = RATE * 3 / 4;
+        let from = from.max(pcm.len().saturating_sub(10 * RATE));
+        let segmenter = self.segmenter.as_mut()?;
+        if pcm.len().saturating_sub(from) < 2 * MIN_VOICE {
+            return None;
         }
-        let mut a = pcm.len().saturating_sub(SCAN);
-        if let Some(p) = pending {
-            a = a.min(p.saturating_sub(3 * RATE));
-        }
-        let a = a.max(from);
         let t0 = std::time::Instant::now();
-        let seg = self.segmenter.as_mut().map(|s| s.segment(&pcm[a..])).and_then(|r| r.map_err(|e| log::warn!("speaker segmentation: {e}")).ok());
+        let result = segmenter.segment(&pcm[from..]);
         self.segment_s += t0.elapsed().as_secs_f64();
-        let Some((frames, step)) = seg else { return (None, None) };
-        let turn = crate::speaker::voice_turn(&frames, step, MIN_NEW, MIN_OLD).map(|(c, talked)| (a + c, talked));
-        let change = turn.map(|(c, _)| c);
-        let cut = change.and_then(|change| word_ends.iter().copied().rfind(|&(_, t)| t <= change + RATE / 5));
-        let covers = |head: &str, talked: usize| {
-            let secs = talked as f32 / RATE as f32;
-            let words = head.split_whitespace().count();
-            if words > 1 { words as f32 >= secs } else { head.chars().filter(|c| c.is_alphanumeric()).count() as f32 >= 3.0 * secs }
-        };
-        let ok = cut.filter(|&(o, _)| {
-            let head = text[..o].trim();
-            head.chars().count() >= MIN_SENTENCE_CHARS && has_words(&text[o..]) && turn.is_some_and(|(_, talked)| covers(head, talked))
-        });
-        (change, ok)
+        let (frames, step) = result.map_err(|e| log::warn!("speaker segmentation: {e}")).ok()?;
+        crate::speaker::voice_turn(&frames, step, MIN_VOICE, MIN_VOICE)
+            .map(|(change, talked)| (from + change, talked))
     }
 
-    /// Whether the audio before and after `change` (in `pcm`, from `from`) gets the same speaker; false when
-    /// either side is too short to tell or there is no embedder. Nothing is learned from it.
-    fn same_speaker_around(&mut self, pcm: &[f32], from: usize, change: usize) -> bool {
-        const MAX: usize = 6 * RATE;
-        let (head, tail) = (&pcm[from.max(change.saturating_sub(MAX))..change], &pcm[change..pcm.len().min(change + MAX)]);
+    /// Text is allocated only after Whisper hears both turns. Put the first aligned word
+    /// near the change on the next row. Every recognized character stays on one of the rows.
+    fn confirm_speaker_cut(
+        &mut self, pcm: &[f32], from: usize, (change, talked): (usize, usize),
+        text: &str, starts: &[(usize, usize)],
+    ) -> Option<usize> {
+        const MARGIN: usize = RATE / 25;
+        let earliest = change.saturating_sub(MARGIN);
+        let first = starts.iter().find(|&&(o, at)| text.is_char_boundary(o) && o < text.len() && at >= earliest);
+        let &(cut, at) = first?;
+        if at > change + RATE / 3 || !has_words(&text[cut..])
+            || !starts.iter().any(|&(o, at)| o < cut && at + RATE / 3 < change)
+        {
+            return None;
+        }
+        let head = text[..cut].trim();
+        let chars = head.chars().filter(|c| c.is_alphanumeric()).count();
+        let words = head.split_whitespace().count();
+        let seconds = talked as f32 / RATE as f32;
+        let covers_head = if words > 1 { words as f32 >= seconds } else { chars as f32 >= 2.5 * seconds };
+        if chars < 3 || !covers_head {
+            return None;
+        }
+        self.different_speakers(pcm, from, change).then_some(cut)
+    }
+
+    fn different_speakers(&mut self, pcm: &[f32], from: usize, change: usize) -> bool {
+        const MAX: usize = 4 * RATE;
         let min = (self.speakers.cfg.min_embed_s * RATE as f32) as usize;
-        if head.len() < min || tail.len() < min {
+        if change.saturating_sub(from) < min || pcm.len().saturating_sub(change) < min {
             return false;
         }
         let Some(embedder) = self.embedder.as_mut() else { return false };
+        let head = &pcm[from.max(change.saturating_sub(MAX))..change];
+        let tail = &pcm[change..pcm.len().min(change + MAX)];
         let t0 = std::time::Instant::now();
-        let (h, t) = (embedder.embed(head).ok(), embedder.embed(tail).ok());
+        let (h, t) = (embedder.embed(head), embedder.embed(tail));
         self.embed_s += t0.elapsed().as_secs_f64();
-        let (Some(h), Some(t)) = (h, t) else { return false };
-        // The head as the current speaker would be heard, then the tail against the clusterer with the head
-        // learned, so a voice like no one known gets an id of its own.
-        let mut c = self.speakers.clone();
-        let (a, _, _) = c.assign(Some(&h), head.len() as f32 / RATE as f32);
-        let b = c.peek(Some(&t), tail.len() as f32 / RATE as f32);
-        a.is_some() && a == b
+        match (h, t) {
+            (Ok(h), Ok(t)) => crate::speaker::voice_similarity(&h, &t)
+                .is_some_and(|similarity| similarity < self.speakers.cfg.assign),
+            _ => false,
+        }
     }
 
     /// Who is speaking in a draft, from its most recent audio (the draft follows the current speaker, and its last
@@ -676,7 +668,13 @@ mod tests {
             } else {
                 text.match_indices(' ').map(|(i, _)| i).chain(std::iter::once(text.len())).enumerate().map(|(n, o)| (o, (n + 1) * SEC)).collect()
             };
-            Ok(Transcript { text, lang, word_ends })
+            let starts: Vec<_> = if kana {
+                text.char_indices().map(|(o, _)| o).collect()
+            } else {
+                std::iter::once(0).chain(text.match_indices(' ').map(|(i, _)| i + 1)).collect()
+            };
+            let word_starts = starts.into_iter().enumerate().map(|(n, o)| (o, n * if kana { SEC / 4 } else { SEC })).collect();
+            Ok(Transcript { text, lang, word_ends, word_starts })
         }
     }
     fn asr(texts: Vec<&'static str>) -> FakeAsr {
@@ -1066,41 +1064,38 @@ mod tests {
     }
 
     #[test]
-    fn the_segmenter_finds_the_change_and_two_partials_confirm_it() {
-        let mut s = Session::new(SessionConfig::default());
+    fn a_confirmed_change_finalizes_joint_text_with_context_and_contiguous_audio() {
+        let mut s = Session::new(SessionConfig { target_lang: "zh-hant".into(), ..SessionConfig::default() });
         s.embedder = Some(Box::new(LevelVoice));
         s.segmenter = Some(Box::new(LevelSegmenter));
         s.speaker_commit = true;
+        s.retain_review_audio();
+        let mut a = asr(vec!["so I was going to say", "so I was going to say that we could maybe"]);
+        let mut mt = FakeMt(vec![]);
         let mut caps = vec![];
-        let mut a = asr(vec!["Hello there.", "so I was going to say that we could maybe", "so I was going to say that we could maybe now"]);
-        s.handle(Event::Final { pcm: voices(&[(0.1, 3)]), start: 0 }, &mut a, &mut FakeMt(vec![]), &mut |c| caps.push(c)).unwrap();
-        // The new voice talks 2 s (over the 1.5 s needed): found, but one partial alone does not cut.
-        s.handle(Event::Partial { pcm: voices(&[(0.1, 5), (0.2, 2)]), start: 3 * SEC }, &mut a, &mut FakeMt(vec![]), &mut |c| caps.push(c)).unwrap();
-        assert_eq!(s.speaker_commits, 0);
-        s.handle(Event::Partial { pcm: voices(&[(0.1, 5), (0.2, 3)]), start: 3 * SEC }, &mut a, &mut FakeMt(vec![]), &mut |c| caps.push(c)).unwrap();
+        s.tick(7 * SEC);
+        s.handle(Event::Partial { pcm: voices(&[(0.1, 5), (0.2, 2)]), start: 0 }, &mut a, &mut mt, &mut |c| caps.push(c)).unwrap();
+        assert_eq!((s.speaker_commits, s.committed(), s.entries.len()), (0, 0, 0));
+        s.tick(SEC);
+        s.handle(Event::Final { pcm: voices(&[(0.1, 5), (0.2, 3)]), start: 0 }, &mut a, &mut mt, &mut |c| caps.push(c)).unwrap();
+        let rows: Vec<_> = s.entries.iter().map(|e| (e.source.as_str(), e.speaker)).collect();
+        assert_eq!(rows, [("so I was going to.", Some(0)), ("say that we could maybe.", Some(1))]);
+        assert_eq!(s.take_review_audio(), [(0, 0..5 * SEC), (1, 5 * SEC..8 * SEC)]);
         assert_eq!(s.speaker_commits, 1);
-        let committed: Vec<_> = s.entries.iter().map(|e| (e.source.as_str(), e.speaker)).collect();
-        assert_eq!(committed, [("Hello there.", Some(0)), ("so I was going to.", Some(0))], "cut at the last word end before the change (5 s)");
-        assert_eq!(s.committed(), 3 * SEC + 5 * SEC, "cut right at it, nothing heard again");
-        assert!(s.segment_s > 0.0);
-        let last = caps.last().unwrap();
-        assert_eq!((last.source.as_str(), last.speaker), ("say that we could maybe now", Some(1)));
+        assert!(mt.0.last().unwrap().starts_with("en>zh-hant h1 say"));
+        assert!(caps.iter().filter(|c| c.id == 0).all(|c| c.stage != Stage::Streaming));
     }
 
     #[test]
-    fn a_change_seen_before_whisper_has_the_words_is_still_cut_on_the_next_partial() {
+    fn a_short_utterance_can_confirm_a_change_on_the_final_alone() {
         let mut s = Session::new(SessionConfig::default());
         s.embedder = Some(Box::new(LevelVoice));
         s.segmenter = Some(Box::new(LevelSegmenter));
         s.speaker_commit = true;
-        // The first partial's words all end before the change (nothing after it to keep): no cut there, but the
-        // change is seen and confirmed by the next partial, which can be cut.
-        let mut a = asr(vec!["Hello there.", "say that we could maybe", "so I was going to say that we could maybe now"]);
-        s.handle(Event::Final { pcm: voices(&[(0.1, 3)]), start: 0 }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
-        s.handle(Event::Partial { pcm: voices(&[(0.1, 5), (0.2, 2)]), start: 3 * SEC }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
-        s.handle(Event::Partial { pcm: voices(&[(0.1, 5), (0.2, 3)]), start: 3 * SEC }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
+        let mut a = asr(vec!["so I was going to say that we could maybe"]);
+        s.handle(Event::Final { pcm: voices(&[(0.1, 5), (0.2, 3)]), start: 0 }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
         assert_eq!(s.speaker_commits, 1);
-        assert_eq!(s.entries[1].source, "so I was going to.");
+        assert_eq!(s.entries[1].source, "say that we could maybe.");
     }
 
     /// Scripted texts with word end times in seconds.
@@ -1109,7 +1104,10 @@ mod tests {
         fn transcribe(&mut self, _: &[f32], _: Option<&str>, _: &str) -> Result<Transcript, String> {
             let (text, times) = self.0.remove(0);
             let ends: Vec<usize> = text.match_indices(' ').map(|(i, _)| i).chain(std::iter::once(text.len())).collect();
-            Ok(Transcript { text: text.into(), lang: "en".into(), word_ends: ends.into_iter().zip(times).map(|(o, t)| (o, (t * SEC as f32) as usize)).collect() })
+            let starts = std::iter::once(0).chain(text.match_indices(' ').map(|(i, _)| i + 1));
+            let word_starts = starts.zip(&times).map(|(o, &t)| (o, (t * SEC as f32) as usize)).collect();
+            let word_ends = ends.into_iter().zip(times).map(|(o, t)| (o, (t * SEC as f32) as usize)).collect();
+            Ok(Transcript { text: text.into(), lang: "en".into(), word_ends, word_starts })
         }
     }
 
@@ -1146,9 +1144,8 @@ mod tests {
         let times = vec![3.6, 3.6, 6.3, 6.4, 6.5, 7.0, 7.2, 7.3, 7.4, 8.0];
         let mut a = TimedAsr(vec![("Hello there.", vec![0.5, 1.0]), (text, times.clone()), (text, times)]);
         s.handle(Event::Final { pcm: voices(&[(0.1, 3)]), start: 0 }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
-        for _ in 0..2 {
-            s.handle(Event::Partial { pcm: voices(&[(0.1, 6), (0.2, 3)]), start: 3 * SEC }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
-        }
+        s.handle(Event::Partial { pcm: voices(&[(0.1, 6), (0.2, 3)]), start: 3 * SEC }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
+        s.handle(Event::Final { pcm: voices(&[(0.1, 6), (0.2, 3)]), start: 3 * SEC }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
         assert_eq!((s.speaker_commits, s.committed()), (0, 0), "nothing committed, the first voice's audio is kept");
     }
 
@@ -1169,9 +1166,10 @@ mod tests {
         let mut a = asr(vec!["Hello there.", "so I was going to say that we could maybe", "so I was going to say that we could maybe now", "so I was going to say that we could maybe now"]);
         s.handle(Event::Final { pcm: voices(&[(0.1, 3)]), start: 0 }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
         // One voice throughout, but the segmenter hears a change at 5 s: the embedder vetoes the cut.
-        for secs in [7, 8, 9] {
+        for secs in [7, 8] {
             s.handle(Event::Partial { pcm: voices(&[(0.1, secs)]), start: 3 * SEC }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
         }
+        s.handle(Event::Final { pcm: voices(&[(0.1, 9)]), start: 3 * SEC }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
         assert_eq!((s.speaker_commits, s.committed()), (0, 0));
     }
 
@@ -1183,9 +1181,9 @@ mod tests {
         s.speaker_commit = true;
         let mut a = asr(vec!["Hello there.", "so I was going to say that we could maybe", "so I was going to say that we could maybe"]);
         s.handle(Event::Final { pcm: voices(&[(0.1, 3)]), start: 0 }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
-        for _ in 0..2 {
-            s.handle(Event::Partial { pcm: voices(&[(0.1, 8), (0.2, 1), (0.1, 1)]), start: 3 * SEC }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
-        }
-        assert_eq!((s.speaker_commits, s.entries.len()), (0, 1));
+        let short_reply = || [voices(&[(0.1, 8)]), vec![0.2; SEC / 2], voices(&[(0.1, 1)])].concat();
+        s.handle(Event::Partial { pcm: short_reply(), start: 3 * SEC }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
+        s.handle(Event::Final { pcm: short_reply(), start: 3 * SEC }, &mut a, &mut FakeMt(vec![]), &mut |_| {}).unwrap();
+        assert_eq!((s.speaker_commits, s.entries.len()), (0, 2));
     }
 }
