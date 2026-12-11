@@ -392,12 +392,10 @@ impl Session {
         let start_ms = ago(pcm.len());
         let detect_speakers = split_overlap == 0 && self.speaker_commit && self.embedder.is_some() && !word_starts.is_empty();
         if fin {
-            // Keep both voices in one Whisper decode. Run segmentation only once the
-            // endpoint arrives, then use the embeddings as an independent confirmation.
+            // Keep both voices in one Whisper decode. Use the embeddings as independent
+            // confirmation before allocating the words to speakers.
             if detect_speakers {
-                if let Some((change, b)) = self.detect_turn(&pcm, skip).and_then(|turn| {
-                    self.confirm_speaker_cut(&pcm, skip, turn, &text, &word_starts).map(|b| (turn.0, b))
-                }) {
+                if let Some((change, b)) = self.speaker_cut(&pcm, skip, &text, &word_starts, text.len()) {
                     let (head, tail) = text.split_at(b);
                     let head_words: WordTimes = word_ends.iter().copied().filter(|&(o, _)| o <= b).collect();
                     let tail_words: WordTimes = word_ends.iter().copied().filter(|&(o, _)| o > b)
@@ -427,9 +425,12 @@ impl Session {
         let mut draft_from = skip;
         let prev = self.prev.take().filter(|_| self.early_commit);
         let stable = prev.and_then(|prev| stable_head(&prev, &text, &word_ends)).filter(|&(_, end)| end > 0 && end <= pcm.len());
-        // Protect a possible turn from the existing early sentence commit. Ordinary
-        // draft updates do not need to run the segmentation model.
-        let stable = stable.filter(|_| !detect_speakers || self.detect_turn(&pcm, skip).is_none());
+        // Keep an early sentence commit unless a confirmed change would put some of
+        // that sentence's words on the next speaker's row. A change at the sentence
+        // boundary or in the still-open tail can use the already buffered audio.
+        let stable = stable.filter(|&(b, _)| {
+            !detect_speakers || self.speaker_cut(&pcm, skip, &text, &word_starts, b).is_none()
+        });
         if let Some((b, end)) = stable {
             let (head, tail) = (text[..b].trim().to_string(), text[b..].trim().to_string());
             let head_words: WordTimes = word_ends.iter().copied().filter(|&(o, _)| o <= b).collect();
@@ -491,15 +492,15 @@ impl Session {
 
     /// Text is allocated only after Whisper hears both turns. Put the first aligned word
     /// near the change on the next row. Every recognized character stays on one of the rows.
-    fn confirm_speaker_cut(
-        &mut self, pcm: &[f32], from: usize, (change, talked): (usize, usize),
-        text: &str, starts: &[(usize, usize)],
-    ) -> Option<usize> {
+    fn speaker_cut(
+        &mut self, pcm: &[f32], from: usize, text: &str, starts: &[(usize, usize)], before: usize,
+    ) -> Option<(usize, usize)> {
         const MARGIN: usize = RATE / 25;
+        let (change, talked) = self.detect_turn(pcm, from)?;
         let earliest = change.saturating_sub(MARGIN);
         let first = starts.iter().find(|&&(o, at)| text.is_char_boundary(o) && o < text.len() && at >= earliest);
         let &(cut, at) = first?;
-        if at > change + RATE / 3 || !has_words(&text[cut..])
+        if cut >= before || !has_words(&text[cut..before]) || at > change + RATE / 3
             || !starts.iter().any(|&(o, at)| o < cut && at + RATE / 3 < change)
         {
             return None;
@@ -512,7 +513,7 @@ impl Session {
         if chars < 3 || !covers_head {
             return None;
         }
-        self.different_speakers(pcm, from, change).then_some(cut)
+        self.different_speakers(pcm, from, change).then_some((change, cut))
     }
 
     fn different_speakers(&mut self, pcm: &[f32], from: usize, change: usize) -> bool {
@@ -1154,6 +1155,33 @@ mod tests {
     impl Segmenter for SplitAt5 {
         fn segment(&mut self, pcm: &[f32]) -> Result<(Vec<u8>, usize), String> {
             Ok(((0..pcm.len() / (SEC / 10)).map(|i| if i < 50 { 1 } else { 2 }).collect(), SEC / 10))
+        }
+    }
+
+    #[test]
+    fn only_a_confirmed_change_inside_the_stable_sentence_defers_it() {
+        let inside = "so I was going to stay here. We could maybe go.";
+        let between = "so I was going to. We could maybe go.";
+        for (text, tail_level, should_defer) in [(inside, 0.1, false), (between, 0.2, false), (inside, 0.2, true)] {
+            let mut s = Session::new(SessionConfig::default());
+            s.embedder = Some(Box::new(LevelVoice));
+            s.segmenter = Some(Box::new(SplitAt5));
+            s.speaker_commit = true;
+            let mut a = asr(vec![text, text, text]);
+            let mut mt = FakeMt(vec![]);
+            for seconds in [3, 4] {
+                let pcm = voices(&[(0.1, 5), (tail_level, seconds)]);
+                s.handle(Event::Partial { pcm, start: 0 }, &mut a, &mut mt, &mut |_| {}).unwrap();
+            }
+            assert_eq!(s.early_commits, usize::from(!should_defer), "{text} / {tail_level}");
+            if should_defer {
+                assert_eq!(s.committed(), 0, "keep both speakers' audio for final recognition");
+                let pcm = voices(&[(0.1, 5), (tail_level, 4)]);
+                s.handle(Event::Final { pcm, start: 0 }, &mut a, &mut mt, &mut |_| {}).unwrap();
+                assert_eq!(s.speaker_commits, 1);
+                assert_eq!(s.entries[0].source, "so I was going to.");
+                assert!(s.entries[1].source.starts_with("stay here."));
+            }
         }
     }
 
