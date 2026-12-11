@@ -15,6 +15,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Configure MSVC
         run: |
           $ErrorActionPreference = 'Stop'
@@ -22,12 +24,12 @@ jobs:
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $vsPath) { throw 'Visual Studio with MSVC x64 tools was not found.' }
-          $vcvars = Join-Path $vsPath 'VC/Auxiliary/Build/vcvars64.bat'
-          $lines = & cmd.exe /s /c "`"`"$vcvars`" >NUL && set`""
-          foreach ($line in $lines) {
-            if ($line -match '^(INCLUDE|LIB|LIBPATH|PATH|WindowsSdkDir|WindowsSDKVersion|VCToolsInstallDir)=(.*)$') {
-              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            }
+          $devShell = Join-Path $vsPath 'Common7/Tools/Launch-VsDevShell.ps1'
+          & $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          Get-Command cl.exe -ErrorAction Stop | Out-Null
+          foreach ($name in 'INCLUDE', 'LIB', 'LIBPATH', 'Path', 'WindowsSdkDir', 'WindowsSDKVersion', 'VCToolsInstallDir') {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($value) { "$name=$value" >> $env:GITHUB_ENV }
           }
           git config --global core.longpaths true
       - name: Install Vulkan SDK
