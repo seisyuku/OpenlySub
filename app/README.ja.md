@@ -150,7 +150,7 @@ scripts/bench.sh clips/                              # main で実行: target/be
 scripts/bench.sh clips/ target/bench/<commit>.json   # 作業ブランチで実行: そのレポートと比較
 ```
 
-タグ `v*` を push するとリリース用ワークフローがバンドルをビルドして GitHub Releases に公開します。手順は [RELEASING.md](RELEASING.md) を参照してください。
+このリポジトリでは手動実行の Windows ZIP ビルドを使用します。`app/.github/` のリリースワークフローは上流の参考資料です。[ルートの README](../README.md) と [公開前の確認手順](../docs/release-preflight.md) を参照してください。
 
 ## 開発に参加する
 

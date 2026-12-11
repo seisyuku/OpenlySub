@@ -1,0 +1,23 @@
+# Build and verification output
+/dist/
+/target/
+/artifacts/
+/test-results/
+/test-media/
+/.codex/
+*.log
+.DS_Store
+Thumbs.db
+
+# Downloaded weights and local credentials
+/models/
+*.gguf
+*.onnx
+*.safetensors
+.env
+.env.*
+!.env.example
+/.aws/
+/.ssh/
+*.p12
+*.pfx

@@ -25,9 +25,9 @@ apply to the distributed builds.
   `OpenlySub.app/Contents/Resources/THIRD_PARTY_NOTICES.md`. ONNX Runtime's
   own third-party notices (`onnxruntime-ThirdPartyNotices.txt`) are installed
   next to it.
-- **Downloaded at runtime (not part of the installers).** On first run the app
-  downloads model files from Hugging Face: OpenAI Whisper GGML models (MIT),
-  Silero VAD (MIT) and PLaMo 3 Translate models. PLaMo is **not** open source;
+- **Downloaded at runtime.** The app downloads the configured model files
+  from Hugging Face: OpenAI Whisper GGML models (MIT), Haas-ja GGUF models
+  (Apache-2.0), Silero VAD (MIT) and PLaMo 3 Translate models. PLaMo is separate from the app;
   it is governed by the PLaMo Community License (revised November 9, 2026),
   provided by Preferred Networks, Inc. Personal and academic use are free;
   commercial use requires prior registration with PFN:
@@ -161,8 +161,8 @@ project is Apache-2.0 and that a few files use more-permissive licenses.
 
 ### 1.4 sherpa-onnx — Apache-2.0
 
-Version: sherpa-onnx 2.0.1 (prebuilt shared libraries downloaded by the
-sherpa-onnx-sys 2.0.1 crate)
+Version: sherpa-onnx 2.0.3 (prebuilt shared libraries downloaded by the
+sherpa-onnx-sys 2.0.3 crate)
 
 Upstream: <https://github.com/k2-fsa/sherpa-onnx>
 
@@ -176,7 +176,7 @@ License text: Apache License 2.0, reproduced in [§4](#4-license-texts).
 
 ### 1.5 ONNX Runtime — MIT
 
-Version: the ONNX Runtime build shipped with sherpa-onnx 2.0.1
+Version: the ONNX Runtime build shipped with sherpa-onnx 2.0.3
 
 Upstream: <https://onnxruntime.ai>
 
@@ -264,11 +264,19 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### 1.8 speech.cpp — MIT (Windows portable ZIP)
+
+The portable ZIP installs the speech.cpp v0.11.0 worker for Haas-ja next to
+the app under `speech-runtime/`. Its full MIT notice is shipped as
+`speech-runtime/speechcpp-MIT.txt`.
+
+Upstream: <https://github.com/nyosegawa/speech.cpp/tree/v0.11.0>
+
 ## 2. Runtime-downloaded model assets
 
 These files are **not** included in the installers. OpenlySub downloads them
-on first run from Hugging Face, and verifies each file against the size and
-SHA-256 values declared in [`models.json`](https://github.com/sp-yduck/overlaysubs/blob/main/models.json). The MIT license text
+from Hugging Face according to the selected models, and verifies each file against the size and
+SHA-256 values declared in [`models.json`](models.json). The MIT license text
 that covers the Whisper and Silero VAD assets is reproduced in [§4
 ("MIT")](#4-license-texts); the PLaMo assets are governed by the PLaMo
 Community License (revised November 9, 2026) linked in the header of this
@@ -278,10 +286,9 @@ and [§1.7](#17-pyannote-segmentation-30-speaker-model--mit).
 | Model file | Repository | Pinned revision | License |
 |---|---|---|---|
 | ggml-large-v3-turbo.bin | `ggerganov/whisper.cpp` | `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT (OpenAI Whisper weights, GGML conversion) |
-| ggml-large-v3-turbo-q5_0.bin | `ggerganov/whisper.cpp` | `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT (OpenAI Whisper weights, GGML conversion) |
-| ggml-medium-q5_0.bin | `ggerganov/whisper.cpp` | `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT (OpenAI Whisper weights, GGML conversion) |
-| ggml-small.bin | `ggerganov/whisper.cpp` | `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT (OpenAI Whisper weights, GGML conversion) |
-| ggml-base.bin | `ggerganov/whisper.cpp` | `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT (OpenAI Whisper weights, GGML conversion) |
+| ggml-large-v3-turbo-q8_0.bin | `ggerganov/whisper.cpp` | `5359861c739e955e79d9a303bcbc70fb988958b1` | MIT (OpenAI Whisper weights, GGML conversion) |
+| Haas-616M-ja-v1.0-F16.gguf | `sakasegawa/Haas-ja-v1.0-GGUF` | `6b965d5007ba780585de51549d57a8c1c0d67c7e` | Apache-2.0 (Third Intelligence Haas-ja weights, GGUF conversion) |
+| Haas-616M-ja-v1.0-Q8_0.gguf | `sakasegawa/Haas-ja-v1.0-GGUF` | `6b965d5007ba780585de51549d57a8c1c0d67c7e` | Apache-2.0 (Third Intelligence Haas-ja weights, GGUF conversion) |
 | plamo-3-translate-31b-Q4_K_M.gguf | `pfnet/plamo-3-translate-31b-GGUF` | `7970aee3005211df5d90740a3e009a9b26be4df9` | PLaMo Community License, revised 2026-11-09 (not open source; see <https://plamo.preferredai.jp/info/plamo-community-license-en>) |
 | plamo-3-translate-8b-Q4_K_M.gguf | `pfnet/plamo-3-translate-8b-GGUF` | `2234f168757f570714b333049c9d018161ec5277` | PLaMo Community License, revised 2026-11-09 (not open source; see <https://plamo.preferredai.jp/info/plamo-community-license-en>) |
 | plamo-3-translate-8b-Q3_K_M.gguf | `pfnet/plamo-3-translate-8b-GGUF` | `2234f168757f570714b333049c9d018161ec5277` | PLaMo Community License, revised 2026-11-09 (not open source; see <https://plamo.preferredai.jp/info/plamo-community-license-en>) |
@@ -309,7 +316,7 @@ platforms). The two workspace crates `openlysub` and `openlysub-core` are
 excluded. The license column reproduces each package's `license` field
 verbatim (SPDX expression); the texts are reproduced in [§4](#4-license-texts).
 
-- Third-party crates: **548**
+- Third-party crates: **549**
 - Distinct license units: **17**
 - Crates with no `license` field: **0** (every crate declares a license; none required a "see crate" fallback)
 
@@ -324,7 +331,7 @@ verbatim (SPDX expression); the texts are reproduced in [§4](#4-license-texts).
 | `alsa-sys` | 0.4.0 | MIT | https://github.com/diwic/alsa-sys |
 | `android_system_properties` | 0.1.6 | MIT OR Apache-2.0 | https://github.com/nical/android_system_properties |
 | `anyhow` | 1.0.104 | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |
-| `apple-cf` | 0.11.7 | MIT OR Apache-2.0 | https://github.com/doom-fish/apple-cf-rs |
+| `apple-cf` | 0.12.0 | MIT OR Apache-2.0 | https://github.com/doom-fish/apple-cf-rs |
 | `apple-metal` | 0.10.4 | MIT OR Apache-2.0 | https://github.com/doom-fish/apple-metal-rs |
 | `atk` | 0.18.2 | MIT | https://github.com/gtk-rs/gtk3-rs |
 | `atk-sys` | 0.18.2 | MIT | https://github.com/gtk-rs/gtk3-rs |
@@ -373,7 +380,7 @@ verbatim (SPDX expression); the texts are reproduced in [§4](#4-license-texts).
 | `combine` | 4.6.9 | MIT | https://github.com/Marwes/combine |
 | `const-oid` | 0.10.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats |
 | `constant_time_eq` | 0.6.1 | CC0-1.0 OR MIT-0 OR Apache-2.0 | https://codeberg.org/cesarb/constant_time_eq |
-| `cookie` | 0.18.2 | MIT OR Apache-2.0 | https://github.com/SergioBenitez/cookie-rs |
+| `cookie` | 0.18.3 | MIT OR Apache-2.0 | https://github.com/SergioBenitez/cookie-rs |
 | `core-foundation` | 0.10.1 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | `core-foundation-sys` | 0.8.7 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | `core-graphics` | 0.25.0 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
@@ -415,6 +422,7 @@ verbatim (SPDX expression); the texts are reproduced in [§4](#4-license-texts).
 | `dom_query` | 0.28.0 | MIT | https://github.com/niklak/dom_query |
 | `doom-fish-utils` | 0.4.3 | MIT OR Apache-2.0 | https://github.com/doom-fish/doom-fish-utils |
 | `dpi` | 0.1.2 | Apache-2.0 AND MIT | https://github.com/rust-windowing/winit |
+| `doom-fish-utils` | 0.5.0 | MIT OR Apache-2.0 | https://github.com/doom-fish/doom-fish-utils |
 | `dtoa` | 1.0.11 | MIT OR Apache-2.0 | https://github.com/dtolnay/dtoa |
 | `dtoa-short` | 0.3.5 | MPL-2.0 | https://github.com/upsuper/dtoa-short |
 | `dunce` | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | https://gitlab.com/kornelski/dunce |
@@ -661,7 +669,7 @@ verbatim (SPDX expression); the texts are reproduced in [§4](#4-license-texts).
 | `schemars` | 1.2.3 | MIT | https://github.com/GREsau/schemars |
 | `schemars_derive` | 0.8.22 | MIT | https://github.com/GREsau/schemars |
 | `scopeguard` | 1.2.0 | MIT OR Apache-2.0 | https://github.com/bluss/scopeguard |
-| `screencapturekit` | 11.1.2 | MIT OR Apache-2.0 | https://github.com/doom-fish/screencapturekit-rs |
+| `screencapturekit` | 12.0.0 | MIT OR Apache-2.0 | https://github.com/doom-fish/screencapturekit-rs |
 | `selectors` | 0.38.0 | MPL-2.0 | https://github.com/servo/stylo |
 | `semver` | 1.0.28 | MIT OR Apache-2.0 | https://github.com/dtolnay/semver |
 | `serde` | 1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
@@ -682,8 +690,8 @@ verbatim (SPDX expression); the texts are reproduced in [§4](#4-license-texts).
 | `sha1` | 0.11.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | `sha2` | 0.11.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
-| `sherpa-onnx` | 2.0.1 | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
-| `sherpa-onnx-sys` | 2.0.1 | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
+| `sherpa-onnx` | 2.0.3 | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
+| `sherpa-onnx-sys` | 2.0.3 | Apache-2.0 | https://github.com/k2-fsa/sherpa-onnx |
 | `shlex` | 1.3.0 | MIT OR Apache-2.0 | https://github.com/comex/rust-shlex |
 | `shlex` | 2.0.1 | MIT OR Apache-2.0 | https://github.com/comex/rust-shlex |
 | `simd-adler32` | 0.3.10 | MIT | https://github.com/mcountryman/simd-adler32 |
@@ -708,23 +716,23 @@ verbatim (SPDX expression); the texts are reproduced in [§4](#4-license-texts).
 | `syn` | 3.0.9 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | `sync_wrapper` | 1.0.2 | Apache-2.0 | https://github.com/Actyx/sync_wrapper |
 | `synstructure` | 0.14.0 | MIT | https://github.com/mystor/synstructure |
-| `sysinfo` | 0.40.3 | MIT | https://github.com/GuillaumeGomez/sysinfo |
+| `sysinfo` | 0.40.4 | MIT | https://github.com/GuillaumeGomez/sysinfo |
 | `system-deps` | 6.2.2 | MIT OR Apache-2.0 | https://github.com/gdesmott/system-deps |
 | `tao` | 0.37.2 | Apache-2.0 | https://github.com/tauri-apps/tao |
 | `tao-macros` | 0.1.4 | MIT OR Apache-2.0 | https://github.com/tauri-apps/tao |
 | `tar` | 0.4.46 | MIT OR Apache-2.0 | https://github.com/composefs/tar-rs |
 | `target-lexicon` | 0.12.16 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/target-lexicon |
-| `tauri` | 2.12.5 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
-| `tauri-build` | 2.7.4 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
-| `tauri-codegen` | 2.7.4 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
-| `tauri-macros` | 2.7.4 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| `tauri` | 2.12.7 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| `tauri-build` | 2.7.6 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| `tauri-codegen` | 2.7.6 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| `tauri-macros` | 2.7.6 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
 | `tauri-plugin` | 2.7.2 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
 | `tauri-plugin-dialog` | 2.8.4 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
 | `tauri-plugin-fs` | 2.7.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
 | `tauri-plugin-global-shortcut` | 2.4.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
-| `tauri-runtime` | 2.12.2 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
-| `tauri-runtime-wry` | 2.12.3 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
-| `tauri-utils` | 2.10.2 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| `tauri-runtime` | 2.12.4 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| `tauri-runtime-wry` | 2.12.5 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| `tauri-utils` | 2.10.4 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
 | `tauri-winres` | 0.3.7 | MIT | https://github.com/tauri-apps/winres |
 | `tendril` | 0.5.1 | MIT OR Apache-2.0 | https://github.com/servo/html5ever |
 | `thiserror` | 1.0.69 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
@@ -889,7 +897,7 @@ Applies to the following crates (name version):
   alsa-sys 0.4.0
   android_system_properties 0.1.6
   anyhow 1.0.104
-  apple-cf 0.11.7
+  apple-cf 0.12.0
   apple-metal 0.10.4
   atk 0.18.2
   atk-sys 0.18.2
@@ -935,7 +943,7 @@ Applies to the following crates (name version):
   cmov 0.5.4
   combine 4.6.9
   const-oid 0.10.2
-  cookie 0.18.2
+  cookie 0.18.3
   core-foundation 0.10.1
   core-foundation-sys 0.8.7
   core-graphics 0.25.0
@@ -972,7 +980,7 @@ Applies to the following crates (name version):
   dlopen2 0.8.2
   dlopen2_derive 0.4.3
   dom_query 0.28.0
-  doom-fish-utils 0.4.3
+  doom-fish-utils 0.5.0
   dpi 0.1.2
   dtoa 1.0.11
   dyn-clone 1.0.20
@@ -1197,7 +1205,7 @@ Applies to the following crates (name version):
   schemars 1.2.3
   schemars_derive 0.8.22
   scopeguard 1.2.0
-  screencapturekit 11.1.2
+  screencapturekit 12.0.0
   semver 1.0.28
   serde 1.0.229
   serde-untagged 0.1.9
@@ -1239,21 +1247,21 @@ Applies to the following crates (name version):
   syn 2.0.119
   syn 3.0.9
   synstructure 0.14.0
-  sysinfo 0.40.3
+  sysinfo 0.40.4
   system-deps 6.2.2
   tao-macros 0.1.4
   tar 0.4.46
-  tauri 2.12.5
-  tauri-build 2.7.4
-  tauri-codegen 2.7.4
-  tauri-macros 2.7.4
+  tauri 2.12.7
+  tauri-build 2.7.6
+  tauri-codegen 2.7.6
+  tauri-macros 2.7.6
   tauri-plugin 2.7.2
   tauri-plugin-dialog 2.8.4
   tauri-plugin-fs 2.7.1
   tauri-plugin-global-shortcut 2.4.1
-  tauri-runtime 2.12.2
-  tauri-runtime-wry 2.12.3
-  tauri-utils 2.10.2
+  tauri-runtime 2.12.4
+  tauri-runtime-wry 2.12.5
+  tauri-utils 2.10.4
   tauri-winres 0.3.7
   tendril 0.5.1
   thiserror 1.0.69
@@ -1416,7 +1424,7 @@ Applies to the following crates (name version):
   alsa 0.11.0
   android_system_properties 0.1.6
   anyhow 1.0.104
-  apple-cf 0.11.7
+  apple-cf 0.12.0
   apple-metal 0.10.4
   atomic-waker 1.1.2
   autocfg 1.5.1
@@ -1451,7 +1459,7 @@ Applies to the following crates (name version):
   cmov 0.5.4
   const-oid 0.10.2
   constant_time_eq 0.6.1
-  cookie 0.18.2
+  cookie 0.18.3
   core-foundation 0.10.1
   core-foundation-sys 0.8.7
   core-graphics 0.25.0
@@ -1480,7 +1488,7 @@ Applies to the following crates (name version):
   dirs-sys 0.5.0
   dispatch2 0.3.1
   displaydoc 0.2.7
-  doom-fish-utils 0.4.3
+  doom-fish-utils 0.5.0
   dpi 0.1.2
   dtoa 1.0.11
   dunce 1.0.5
@@ -1650,7 +1658,7 @@ Applies to the following crates (name version):
   rustversion 1.0.23
   ryu 1.0.23
   scopeguard 1.2.0
-  screencapturekit 11.1.2
+  screencapturekit 12.0.0
   semver 1.0.28
   serde 1.0.229
   serde-untagged 0.1.9
@@ -1670,8 +1678,8 @@ Applies to the following crates (name version):
   sha1 0.11.0
   sha2 0.10.9
   sha2 0.11.1
-  sherpa-onnx 2.0.1
-  sherpa-onnx-sys 2.0.1
+  sherpa-onnx 2.0.3
+  sherpa-onnx-sys 2.0.3
   shlex 1.3.0
   shlex 2.0.1
   simd_cesu8 1.2.0
@@ -1693,17 +1701,17 @@ Applies to the following crates (name version):
   tao 0.37.2
   tao-macros 0.1.4
   tar 0.4.46
-  tauri 2.12.5
-  tauri-build 2.7.4
-  tauri-codegen 2.7.4
-  tauri-macros 2.7.4
+  tauri 2.12.7
+  tauri-build 2.7.6
+  tauri-codegen 2.7.6
+  tauri-macros 2.7.6
   tauri-plugin 2.7.2
   tauri-plugin-dialog 2.8.4
   tauri-plugin-fs 2.7.1
   tauri-plugin-global-shortcut 2.4.1
-  tauri-runtime 2.12.2
-  tauri-runtime-wry 2.12.3
-  tauri-utils 2.10.2
+  tauri-runtime 2.12.4
+  tauri-runtime-wry 2.12.5
+  tauri-utils 2.10.4
   tendril 0.5.1
   thiserror 1.0.69
   thiserror 2.0.21
@@ -3230,7 +3238,8 @@ modified by someone else and passed on, the recipients should know
 that what they have is not the original version, so that the original
 author's reputation will not be affected by problems that might be
 introduced by others.
-
+
+
   Finally, software patents pose a constant threat to the existence of
 any free program.  We wish to make sure that a company cannot
 effectively restrict the users of a free program by obtaining a
@@ -3286,7 +3295,8 @@ modification follow.  Pay close attention to the difference between a
 "work based on the library" and a "work that uses the library".  The
 former contains code derived from the library, whereas the latter must
 be combined with the library in order to run.
-
+
+
                   GNU LESSER GENERAL PUBLIC LICENSE
    TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
 
@@ -3333,7 +3343,8 @@ Library.
   You may charge a fee for the physical act of transferring a copy,
 and you may at your option offer warranty protection in exchange for a
 fee.
-
+
+
   2. You may modify your copy or copies of the Library or any portion
 of it, thus forming a work based on the Library, and copy and
 distribute such modifications or work under the terms of Section 1
@@ -3391,7 +3402,8 @@ instead of to this License.  (If a newer version than version 2 of the
 ordinary GNU General Public License has appeared, then you can specify
 that version instead if you wish.)  Do not make any other change in
 these notices.
-
+
+
   Once this change is made in a given copy, it is irreversible for
 that copy, so the ordinary GNU General Public License applies to all
 subsequent copies and derivative works made from that copy.
@@ -3442,7 +3454,8 @@ Library will still fall under Section 6.)
 distribute the object code for the work under the terms of Section 6.
 Any executables containing that work also fall under Section 6,
 whether or not they are linked directly with the Library itself.
-
+
+
   6. As an exception to the Sections above, you may also combine or
 link a "work that uses the Library" with the Library to produce a
 work containing portions of the Library, and distribute that work
@@ -3504,7 +3517,8 @@ restrictions of other proprietary libraries that do not normally
 accompany the operating system.  Such a contradiction means you cannot
 use both them and the Library together in an executable that you
 distribute.
-
+
+
   7. You may place library facilities that are a work based on the
 Library side-by-side in a single library together with other library
 facilities not covered by this License, and distribute such a combined
@@ -3545,7 +3559,8 @@ subject to these terms and conditions.  You may not impose any further
 restrictions on the recipients' exercise of the rights granted herein.
 You are not responsible for enforcing compliance by third parties with
 this License.
-
+
+
   11. If, as a consequence of a court judgment or allegation of patent
 infringement or for any other reason (not limited to patent issues),
 conditions are imposed on you (whether by court order, agreement or
@@ -3597,7 +3612,8 @@ conditions either of that version or of any later version published by
 the Free Software Foundation.  If the Library does not specify a
 license version number, you may choose any version ever published by
 the Free Software Foundation.
-
+
+
   14. If you wish to incorporate parts of the Library into other free
 programs whose distribution conditions are incompatible with these,
 write to the author to ask for permission.  For software which is
@@ -3631,7 +3647,8 @@ SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH
 DAMAGES.
 
                      END OF TERMS AND CONDITIONS
-
+
+
            How to Apply These Terms to Your New Libraries
 
   If you develop a new library, and you want it to be of the greatest

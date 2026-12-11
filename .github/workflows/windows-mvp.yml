@@ -46,11 +46,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $commit = '0e4a35931e53635e0ed9280f34bec75779d3cb81'
+          $commit = git rev-parse HEAD
           $archive = Join-Path $env:RUNNER_TEMP 'openlysub-source.tgz'
-          & tar.exe -czf $archive -s "|^app|openlysub-$commit|" app
+          git archive --format=tar.gz --prefix="openlysub-$commit/" --output=$archive "${commit}:app"
           $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
-          ./build/windows-mvp.ps1 -WorkRoot C:\jm -OutputDirectory ./dist -SourceArchive $archive -SourceArchiveSha256 $digest
+          ./build/windows-mvp.ps1 -WorkRoot C:\jm -OutputDirectory ./dist -SourceArchive $archive -SourceArchiveSha256 $digest -SourceCommit $commit
       - uses: actions/upload-artifact@v7
         with:
           name: OpenlySub-windows-x64

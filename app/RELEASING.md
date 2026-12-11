@@ -1,5 +1,7 @@
 # Release Procedure
 
+> Historical upstream workflow reference. The active workflow in this checkout is the manually triggered [Windows ZIP build](../.github/workflows/windows-mvp.yml). See the [release preflight](../docs/release-preflight.md) for this repository.
+
 OpenlySub is distributed **only through GitHub Releases**. Pushing a `v*` tag makes GitHub Actions
 ([`.github/workflows/release.yml`](.github/workflows/release.yml)) build the Windows / macOS
 installers and attach them to the Release as fixed-name assets.

@@ -149,7 +149,7 @@ scripts/bench.sh clips/                              # on main: writes target/be
 scripts/bench.sh clips/ target/bench/<commit>.json   # on your branch: compares with that report
 ```
 
-Pushing a `v*` tag makes the release workflow build the bundles and publish them to GitHub Releases; see [RELEASING.md](RELEASING.md).
+The repository's active Windows workflow is a manually triggered ZIP build. The release workflow under `app/.github/` is retained for reference. See [the root README](../README.md) and the [release preflight](../docs/release-preflight.md).
 
 ## Contributing
 

@@ -420,9 +420,9 @@ apply to the distributed builds.
   `OpenlySub.app/Contents/Resources/THIRD_PARTY_NOTICES.md`. ONNX Runtime's
   own third-party notices (`onnxruntime-ThirdPartyNotices.txt`) are installed
   next to it.
-- **Downloaded at runtime (not part of the installers).** On first run the app
-  downloads model files from Hugging Face: OpenAI Whisper GGML models (MIT),
-  Silero VAD (MIT) and PLaMo 3 Translate models. PLaMo is **not** open source;
+- **Downloaded at runtime.** The app downloads the configured model files
+  from Hugging Face: OpenAI Whisper GGML models (MIT), Haas-ja GGUF models
+  (Apache-2.0), Silero VAD (MIT) and PLaMo 3 Translate models. PLaMo is separate from the app;
   it is governed by the PLaMo Community License (revised November 9, 2026),
   provided by Preferred Networks, Inc. Personal and academic use are free;
   commercial use requires prior registration with PFN:
@@ -553,11 +553,19 @@ SECTION1
 
   # --- §2 runtime model assets ---------------------------------------------
   cat <<'SECTION2'
+### 1.8 speech.cpp — MIT (Windows portable ZIP)
+
+The portable ZIP installs the speech.cpp v0.11.0 worker for Haas-ja next to
+the app under `speech-runtime/`. Its full MIT notice is shipped as
+`speech-runtime/speechcpp-MIT.txt`.
+
+Upstream: <https://github.com/nyosegawa/speech.cpp/tree/v0.11.0>
+
 ## 2. Runtime-downloaded model assets
 
 These files are **not** included in the installers. OpenlySub downloads them
-on first run from Hugging Face, and verifies each file against the size and
-SHA-256 values declared in [`models.json`](https://github.com/sp-yduck/overlaysubs/blob/main/models.json). The MIT license text
+from Hugging Face according to the selected models, and verifies each file against the size and
+SHA-256 values declared in [`models.json`](models.json). The MIT license text
 that covers the Whisper and Silero VAD assets is reproduced in [§4
 ("MIT")](#4-license-texts); the PLaMo assets are governed by the PLaMo
 Community License (revised November 9, 2026) linked in the header of this
@@ -576,6 +584,7 @@ SECTION2
   while IFS=$'\t' read -r file repo rev; do
     case "$repo" in
       ggerganov/whisper.cpp) license='MIT (OpenAI Whisper weights, GGML conversion)' ;;
+      sakasegawa/Haas-ja-v1.0-GGUF) license='Apache-2.0 (Third Intelligence Haas-ja weights, GGUF conversion)' ;;
       ggml-org/whisper-vad) license='MIT (Silero VAD)' ;;
       pfnet/plamo-3-translate-*) license='PLaMo Community License, revised 2026-11-09 (not open source; see <https://plamo.preferredai.jp/info/plamo-community-license-en>)' ;;
       *) license='see model card' ;;

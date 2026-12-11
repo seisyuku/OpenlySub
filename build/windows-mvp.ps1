@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)] [string] $OutputDirectory,
     [string] $SourceArchive,
     [ValidatePattern('^[a-fA-F0-9]{64}$')] [string] $SourceArchiveSha256,
-    [string] $SpeechArchive
+    [string] $SpeechArchive,
+    [ValidatePattern('^[a-fA-F0-9]{40}$')] [string] $SourceCommit
 )
 
 Set-StrictMode -Version Latest
@@ -39,13 +40,20 @@ $env:Path = "$(Join-Path $env:VULKAN_SDK 'Bin');$env:Path"
 if ([bool]$SourceArchive -ne [bool]$SourceArchiveSha256) {
     throw 'Specify both SourceArchive and SourceArchiveSha256 for a candidate build.'
 }
+if ($SourceCommit -and !$SourceArchive) { throw 'SourceCommit requires a SourceArchive.' }
 $sourceKind = 'upstream'
+$archivePrefix = $commit
+$buildCommit = $commit
 if ($SourceArchive) {
     $sourceKind = 'local-candidate'
     $archive = (Resolve-Path -LiteralPath $SourceArchive).Path
     $archiveHash = $SourceArchiveSha256.ToLowerInvariant()
     $package = "OpenlySub-candidate-$($archiveHash.Substring(0, 12))-windows-x64"
     $appName = 'openlysub'
+    # Older candidate archives use the upstream commit in the directory name.
+    # That name cannot establish a candidate's source commit.
+    $buildCommit = 'unspecified'
+    if ($SourceCommit) { $archivePrefix = $buildCommit = $SourceCommit.ToLowerInvariant() }
 } else {
     & curl.exe --fail --location --retry 2 --output $archive "https://codeload.github.com/sp-yduck/overlaysubs/tar.gz/$commit"
 }
@@ -53,7 +61,7 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $archiveHash
     throw 'Source archive failed SHA-256 verification.'
 }
 & tar.exe -xzf $archive -C $run.FullName
-$source = Join-Path $run.FullName "$appName-$commit"
+$source = Join-Path $run.FullName "$appName-$archivePrefix"
 
 if (-not (& rustup toolchain list | Select-String -Quiet ('^' + [regex]::Escape($compiler) + '(\s|$)'))) {
     & rustup toolchain install $compiler --profile minimal
@@ -188,7 +196,7 @@ if (Test-Path -LiteralPath (Join-Path $source 'src-tauri/src/speech_asr.rs')) {
 }
 
 $provenance = Join-Path $stage.FullName 'BUILD-INFO.txt'
-(@("upstream=https://github.com/sp-yduck/overlaysubs", "commit=$commit", "source_kind=$sourceKind", "source_sha256=$archiveHash",
+(@("upstream=https://github.com/sp-yduck/overlaysubs", "commit=$buildCommit", "source_kind=$sourceKind", "source_sha256=$archiveHash",
     "rust=$compiler", 'target=x86_64-pc-windows-msvc', "features=$features", "vulkan_sdk=$env:VULKAN_SDK",
     "binary=$appName.exe") + $speechInfo) |
     Set-Content -LiteralPath $provenance -Encoding utf8
