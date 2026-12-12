@@ -5,6 +5,7 @@ pub mod cache;
 pub mod device;
 pub mod endpoint;
 pub mod export;
+pub mod gap_audio;
 pub mod logfile;
 pub mod metrics;
 pub mod pfml;

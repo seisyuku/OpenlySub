@@ -234,7 +234,10 @@ function vadCard() {
   const silences = snap.vad_silence_options.map((ms) => [ms, defaultLabel(`${ms} ms`, ms === defaults.silence_ms)]);
   const thresholds = snap.vad_threshold_options.map((pct) => [pct, defaultLabel(threshold(pct), pct === defaults.threshold_percent)]);
   const presets = [["default", defaults], ...snap.vad_presets];
-  const matches = ([, values]) => Object.keys(defaults).every((key) => key === "preset_id" || values[key] === vad[key]);
+  const recovery = snap.settings.session.recover_short_turns;
+  const matches = ([id, values]) =>
+    (id !== "anime" || recovery) && (id !== "default" || !recovery) &&
+    Object.keys(defaults).every((key) => key === "preset_id" || values[key] === vad[key]);
   const matched = presets.find((preset) => preset[0] === vad.preset_id && matches(preset)) ?? presets.find(matches);
   const presetOpts = presets.map(([id]) => [id, t(`vad_preset_${id}`)]);
   if (!matched) presetOpts.push(["", t("vad_preset_custom")]);
@@ -261,10 +264,11 @@ document.addEventListener("toggle", (event) => {
   if (event.target.hasAttribute("data-vad-details")) vadDetailsOpen = event.target.open;
 }, true);
 
-async function saveVad(vad) {
+async function saveVad(vad, recoverShortTurns = snap.settings.session.recover_short_turns) {
   if (snap.running || busy.has("toggle") || busy.has("vad-save")) return;
   busy.add("vad-save");
   snap.settings.vad = vad;
+  snap.settings.session.recover_short_turns = recoverShortTurns;
   render();
   try { await persist(); }
   finally { busy.delete("vad-save"); render(); }
@@ -302,6 +306,7 @@ function homePage() {
   <details class="card"><summary>${t("tuning")}</summary>
     ${select(t("form"), "session.form", opts([["", t("form_default")], ["plain", t("plain")], ["polite", t("polite")]], s.session.form), "nullable")}
     ${field(t("context"), "session.use_context", "check")}
+    ${field(t("recover_short_turns"), "session.recover_short_turns", "check")}
     ${diarizeField()}
     ${field(t("topic"), "session.topic", "text", `placeholder="${esc(t("topic_ph"))}"`)}
     <label class="f top"><span>${t("glossary")}</span><textarea data-k="session.glossary" data-t="glossary" placeholder="source=target">${esc(glossary)}</textarea></label>
@@ -652,7 +657,8 @@ document.addEventListener("change", (ev) => {
   else if (type === "glossary") v = v.split("\n").map((l) => l.split("=").map((x) => x.trim())).filter((p) => p.length === 2 && p[0] && p[1]);
   if (k === "vad.preset") {
     const preset = v === "default" ? snap.vad_defaults : snap.vad_presets.find(([id]) => id === v)?.[1];
-    if (preset) saveVad({ ...preset }).catch((e) => toast(errText(e), "error"));
+    const recoverShortTurns = v === "anime" ? true : v === "default" ? false : undefined;
+    if (preset) saveVad({ ...preset }, recoverShortTurns).catch((e) => toast(errText(e), "error"));
     return;
   }
   if (k.startsWith("vad.")) return saveVad({ ...snap.settings.vad, [k.slice(4)]: v }).catch((e) => toast(errText(e), "error"));
@@ -703,7 +709,7 @@ async function act(name, id, el) {
     return;
   }
   if (name === "goto-models") { page = "models"; return render(); }
-  if (name === "vad-reset") return saveVad({ ...snap.vad_defaults });
+  if (name === "vad-reset") return saveVad({ ...snap.vad_defaults }, false);
   if (name === "terms-ja" || name === "terms-en") { termsLang = name.slice(6); return render(); }
   if (name === "accept") {
     await invoke("accept_terms");

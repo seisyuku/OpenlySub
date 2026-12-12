@@ -1,6 +1,7 @@
 //! One captioning session: endpointer events in, caption updates out. Engines are injected.
 use crate::endpoint::{Event, RATE};
 use crate::export::Entry;
+use crate::gap_audio::{normalized, Gap};
 use crate::pfml::{Form, TranslateRequest};
 use std::ops::Range;
 use crate::speaker::{Clusterer, Embedder, Segmenter};
@@ -60,6 +61,8 @@ pub struct SessionConfig {
     pub alt_target_lang: String,
     pub form: Option<Form>,
     pub use_context: bool,
+    /// Confirm potential missed Japanese dialogue between Whisper utterances.
+    pub recover_short_turns: bool,
     pub glossary: Vec<(String, String)>,
     /// Free-text hint for the translator, e.g. "Stanford commencement speech".
     pub topic: String,
@@ -73,7 +76,7 @@ fn target_code<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Erro
 
 impl Default for SessionConfig {
     fn default() -> Self {
-        Self { source_lang: None, target_lang: "en".into(), alt_target_lang: "ja".into(), form: None, use_context: true, glossary: vec![], topic: String::new() }
+        Self { source_lang: None, target_lang: "en".into(), alt_target_lang: "ja".into(), form: None, use_context: true, recover_short_turns: false, glossary: vec![], topic: String::new() }
     }
 }
 
@@ -298,10 +301,14 @@ impl Session {
 
     /// Glossary source terms, then the previous sentence; the front is cut first when too long.
     pub fn asr_prompt(&self) -> String {
+        self.asr_prompt_with_previous(true)
+    }
+
+    fn asr_prompt_with_previous(&self, include_previous: bool) -> String {
         let terms: Vec<&str> = self.cfg.glossary.iter().map(|(s, _)| s.as_str()).collect();
         let prev = match self.history.last() {
             // A standalone Japanese acknowledgement can bias Whisper to drop the next question.
-            Some((src, _)) if self.cfg.use_context
+            Some((src, _)) if include_previous && self.cfg.use_context
                 && src.trim_end_matches(['。', '！', '？', '.', '!', '?', '…', ' ']) != "はい" =>
             {
                 src.as_str()
@@ -316,6 +323,80 @@ impl Session {
         };
         let n = p.chars().count();
         p.chars().skip(n.saturating_sub(MAX_PROMPT_CHARS)).collect()
+    }
+
+    /// The caller supplies the gap before the next utterance's first event, so any
+    /// recovered phrase is translated in order and can provide context to that utterance.
+    pub fn recover_gap(&mut self, gap: &Gap, asr: &mut dyn Asr, mt: &mut dyn Translator, emit: &mut dyn FnMut(Caption)) -> Result<(), String> {
+        if !self.cfg.recover_short_turns || self.cfg.source_lang.as_deref() != Some("ja")
+            || self.prev.is_some() || self.draft_zh_hant.is_some()
+        {
+            return Ok(());
+        }
+        // The preceding speech is already in the retained PCM. Repeating it in
+        // the prompt can steer Whisper away from a short response in the gap.
+        let prompt = self.asr_prompt_with_previous(false);
+        // Vary both ends of the PCM window while keeping the entire gap in view.
+        let trim_right = (gap.pcm.len() + gap.start - gap.range.end).min(gap.offset * 2) / 2;
+        let first = asr.transcribe(&gap.pcm[..gap.pcm.len() - trim_right], Some("ja"), &prompt)?;
+        let Some(a) = gap.text(&first, 0) else { return Ok(()) };
+        let key = normalized(a.text);
+        // For a longer gap with substantial text, keep the left context and
+        // try adding right context first. Try the shifted start if that view
+        // misses or disagrees. Shorter gaps keep their existing probe order.
+        let full = if gap.range.len() >= RATE * 3 / 2 && key.chars().count() >= 7 {
+            Some(asr.transcribe(&gap.pcm, Some("ja"), &prompt))
+        } else {
+            None
+        };
+        let full_text = full.as_ref().and_then(|t| t.as_ref().ok()).and_then(|t| gap.text(t, 0));
+        let confirmed_early = full_text.as_ref().is_some_and(|c| c.near(&a) && normalized(c.text) == key);
+        let shifted;
+        let final_decode;
+        let accepted = if confirmed_early {
+            a
+        } else {
+            shifted = asr.transcribe(&gap.pcm[gap.offset..], Some("ja"), &prompt)?;
+            let Some(b) = gap.text(&shifted, gap.offset) else { return Ok(()) };
+            let second_key = normalized(b.text);
+            if key == second_key && a.near(&b) {
+                a
+            } else {
+                // One complete reading needs a second vote, including its onset
+                // and approximate time. Reuse the wider decode if we tried it.
+                let lengths = (key.chars().count(), second_key.chars().count());
+                if lengths.0.max(lengths.1) < 7 || lengths.0.abs_diff(lengths.1) > 2 {
+                    return Ok(());
+                }
+                let c = match &full {
+                    Some(Ok(t)) => gap.text(t, 0),
+                    Some(Err(err)) => return Err(err.clone()),
+                    None => {
+                        final_decode = asr.transcribe(&gap.pcm, Some("ja"), &prompt)?;
+                        gap.text(&final_decode, 0)
+                    }
+                };
+                let Some(c) = c else { return Ok(()) };
+                let confirmed_key = normalized(c.text);
+                if confirmed_key == key && c.near(&a) {
+                    a
+                } else if confirmed_key == second_key && c.near(&b) {
+                    b
+                } else {
+                    return Ok(());
+                }
+            }
+        };
+        let accepted_key = normalized(accepted.text);
+        if self.history.iter().any(|(text, _)| normalized(text).contains(&accepted_key)) {
+            return Ok(());
+        }
+        let from = accepted.samples.start;
+        let to = accepted.samples.end;
+        let audio = Audio { start: from, pcm: &gap.pcm[from - gap.start..to - gap.start], skip: 0, word_ends: &[] };
+        self.finalize(accepted.text.to_owned(), "ja".into(), (from * 1000 / RATE) as u64, (to * 1000 / RATE) as u64, audio, mt, emit)?;
+        log::info!("Recovered short dialogue between endpoint events");
+        Ok(())
     }
 
     /// A final (the endpointer heard a pause) is committed right away, even without sentence-ending punctuation.
@@ -640,8 +721,15 @@ impl Session {
                     spans.push((self.entries.len(), audio.start + seg_start..audio.start + seg_end));
                 }
             }
+            let srt_audio_ms = if seg_start < seg_end {
+                let start = (audio.start + seg_start) * 1000 / RATE;
+                let end = ((audio.start + seg_end) * 1000).div_ceil(RATE);
+                Some([start as u64, end as u64])
+            } else {
+                None
+            };
             seg_start = seg_end;
-            self.entries.push(Entry { start_ms: from, end_ms: to, lang: cap.lang, source: cap.source.clone(), translation: cap.translation.clone(), speaker });
+            self.entries.push(Entry { start_ms: from, end_ms: to, lang: cap.lang, source: cap.source.clone(), translation: cap.translation.clone(), srt_audio_ms, speaker });
             self.history.push((cap.source, cap.translation));
             if self.history.len() > HISTORY {
                 self.history.remove(0);
@@ -654,6 +742,80 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_recovery_preserves_final_entries_and_passes_translation_context() {
+        struct TimedAsr {
+            variants: std::collections::VecDeque<Transcript>,
+            prompts: Vec<String>,
+        }
+        impl Asr for TimedAsr {
+            fn transcribe(&mut self, _: &[f32], _: Option<&str>, prompt: &str) -> Result<Transcript, String> {
+                self.prompts.push(prompt.to_owned());
+                self.variants.pop_front().ok_or_else(|| "unexpected decode".into())
+            }
+        }
+        let untimed = |text: &str| Transcript { text: text.into(), lang: "ja".into(), word_ends: vec![], word_starts: vec![] };
+        let timed = |text: &str, offset: usize| Transcript {
+            word_starts: text.char_indices().map(|(byte, _)| (byte, RATE * 2 / 3 + byte * 240 - offset)).collect(),
+            ..untimed(text)
+        };
+        for (long, alternate, confirmation, agrees) in [
+            (false, "手を回してください", None, true),
+            (false, "足を伸ばして", None, false),
+            (false, "足を回してください", Some("手を回してください"), true),
+            (false, "手を回してくださ", Some("手を回してください"), true),
+            (false, "足を回してください", Some("肩を回してください"), false),
+            (true, "手を回してください", None, true),
+            (true, "足を回してください", Some("手を回してください"), true),
+            (true, "足を回してください", Some("肩を回してください"), false),
+        ] {
+            let next_start = if long { RATE * 3 } else { RATE * 2 };
+            let mut audio = crate::gap_audio::GapAudio::new(15_000, 0.5);
+            audio.push(&vec![0.1; RATE * 4]);
+            audio.between(&Event::Final { pcm: vec![0.1; RATE], start: 0 });
+            let gap = audio.between(&Event::Final { pcm: vec![0.1; RATE], start: next_start }).unwrap();
+            let mut s = Session::new(SessionConfig {
+                source_lang: Some("ja".into()), target_lang: "zh-hant".into(),
+                recover_short_turns: true, ..Default::default()
+            });
+            s.retain_review_audio();
+            let phrase = "手を回してください";
+            let mut variants = std::collections::VecDeque::from([
+                untimed("最初の台詞です。"), timed(phrase, 0),
+                timed(alternate, if long { 0 } else { gap.offset }),
+            ]);
+            if let Some(text) = confirmation {
+                variants.push_back(timed(text, if long { gap.offset } else { 0 }));
+            }
+            variants.push_back(untimed("次の台詞です。"));
+            let mut a = TimedAsr {
+                variants,
+                prompts: vec![],
+            };
+            let mut mt = FakeMt(vec![]);
+            let mut caps = vec![];
+            s.tick(RATE);
+            s.handle(Event::Final { pcm: vec![0.1; RATE], start: 0 }, &mut a, &mut mt, &mut |c| caps.push(c)).unwrap();
+            let original = s.entries[0].source.clone();
+            s.tick(next_start);
+            s.recover_gap(&gap, &mut a, &mut mt, &mut |c| caps.push(c)).unwrap();
+            s.handle(Event::Final { pcm: vec![0.1; RATE], start: next_start }, &mut a, &mut mt, &mut |c| caps.push(c)).unwrap();
+            assert!(a.variants.is_empty());
+            assert_eq!(s.entries[0].source, original);
+            assert_eq!(s.entries.len(), if agrees { 3 } else { 2 });
+            assert!(a.prompts[1..a.prompts.len() - 1].iter().all(String::is_empty));
+            if agrees {
+                assert_eq!(s.entries[1].source, "手を回してください。");
+                assert!(mt.0[1].contains("h1 ") && mt.0[2].contains("h2 "));
+                assert!(a.prompts.last().unwrap().contains(phrase));
+                assert!(s.take_review_audio()[1].1.start >= RATE);
+            } else {
+                assert!(mt.0[1].contains("h1 "));
+            }
+            assert_eq!(caps.iter().filter(|c| c.stage == Stage::Final).count(), s.entries.len());
+        }
+    }
 
     /// Returns scripted texts and records the prompts it was given.
     struct FakeAsr(Vec<&'static str>, Vec<String>);

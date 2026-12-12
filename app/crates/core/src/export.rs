@@ -7,6 +7,9 @@ pub struct Entry {
     pub lang: String,
     pub source: String,
     pub translation: String,
+    /// Audio bounds on the capture clock, for SRT. Older entries lack these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub srt_audio_ms: Option<[u64; 2]>,
     /// Who said it, when speakers are told apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker: Option<u32>,
@@ -30,13 +33,26 @@ fn ts(ms: u64) -> String {
 }
 
 pub fn to_srt(entries: &[Entry], with_source: bool) -> String {
+    const MAX_TRAILING_MS: u64 = 120;
+    let audio_bounds = |entry: &Entry| entry.srt_audio_ms.filter(|&[start, end]| start < end);
     entries
         .iter()
         .enumerate()
         .map(|(i, e)| {
             let who = e.speaker.map_or(String::new(), |n| format!("[{}] ", speaker_label(n)));
             let body = if with_source { format!("{who}{}\n{who}{}", e.source, e.translation) } else { format!("{who}{}", e.translation) };
-            format!("{}\n{} --> {}\n{}\n", i + 1, ts(e.start_ms), ts(e.end_ms), body)
+            let [start, end] = audio_bounds(e)
+                .map_or([e.start_ms, e.end_ms], |[start, end]| {
+                    // Preserve a little display time past the audio, without
+                    // extending a tail into the next cue or truncating overlapping speech.
+                    let after = end.saturating_add(MAX_TRAILING_MS);
+                    let limit = entries.get(i + 1).map_or(after, |next| {
+                        let next_start = audio_bounds(next).map_or(next.start_ms, |[start, _]| start);
+                        after.min(next_start.max(end))
+                    });
+                    [start, e.end_ms.clamp(end, limit)]
+                });
+            format!("{}\n{} --> {}\n{}\n", i + 1, ts(start), ts(end), body)
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -82,15 +98,44 @@ mod tests {
 
     #[test]
     fn srt_format() {
-        let e = [Entry { start_ms: 3_723_004, end_ms: 3_725_000, lang: "en".into(), source: "Hi".into(), translation: "やあ".into(), speaker: None }];
+        let e = [Entry { start_ms: 3_723_004, end_ms: 3_725_000, lang: "en".into(), source: "Hi".into(), translation: "やあ".into(), srt_audio_ms: None, speaker: None }];
         assert_eq!(to_srt(&e, true), "1\n01:02:03,004 --> 01:02:05,000\nHi\nやあ\n");
         let e = [Entry { speaker: Some(1), ..e[0].clone() }];
         assert_eq!(to_srt(&e, false), "1\n01:02:03,004 --> 01:02:05,000\n[B] やあ\n");
     }
 
     #[test]
+    fn srt_uses_capture_time_in_regular_and_reviewed_exports() {
+        let mut entry: Entry = serde_json::from_str(r#"{
+            "start_ms": 850, "end_ms": 2350, "lang": "ja", "source": "原文", "translation": "譯文"
+        }"#).unwrap();
+        assert!(to_srt(&[entry.clone()], false).contains("00:00:00,850 --> 00:00:02,350"));
+        entry.srt_audio_ms = Some([400, 1800]);
+        let srt = to_srt(&[entry.clone()], false);
+        assert!(srt.contains("00:00:00,400 --> 00:00:01,920"));
+        let edit = ReviewEdit { index: 0, translation: Some("新譯文".into()), excluded: false };
+        assert_eq!(reviewed_srt(&[entry.clone()], &[edit], false).unwrap(), srt.replace("譯文", "新譯文"));
+        assert_eq!((entry.start_ms, entry.end_ms), (850, 2350));
+        entry.end_ms = 1600;
+        assert!(to_srt(&[entry], false).contains("00:00:00,400 --> 00:00:01,800"));
+    }
+
+    #[test]
+    fn srt_trailing_hold_stops_at_the_next_cue_without_cutting_audio() {
+        let entry = Entry {
+            start_ms: 600, end_ms: 2500, lang: "ja".into(), source: "原文".into(),
+            translation: "譯文".into(), srt_audio_ms: Some([400, 1800]), speaker: None,
+        };
+        for next_start in [1780, 1800, 1850] {
+            let next = Entry { srt_audio_ms: Some([next_start, 2400]), ..entry.clone() };
+            let srt = to_srt(&[entry.clone(), next], false);
+            assert!(srt.contains(&format!("00:00:00,400 --> {}", ts(next_start.max(1800)))));
+        }
+    }
+
+    #[test]
     fn reviewed_srt_preserves_timing_source_and_speaker_and_renumbers() {
-        let entry = Entry { start_ms: 100, end_ms: 650, lang: "ja".into(), source: "はい。".into(), translation: "是。".into(), speaker: Some(1) };
+        let entry = Entry { start_ms: 100, end_ms: 650, lang: "ja".into(), source: "はい。".into(), translation: "是。".into(), srt_audio_ms: None, speaker: Some(1) };
         let entries = [
             entry.clone(),
             Entry { start_ms: 800, end_ms: 945, ..entry.clone() },
@@ -114,7 +159,7 @@ mod tests {
 
     #[test]
     fn reviewed_srt_rejects_empty_and_stale_edit_indexes() {
-        let entries = [Entry { start_ms: 0, end_ms: 100, lang: "ja".into(), source: "はい。".into(), translation: "是。".into(), speaker: None }];
+        let entries = [Entry { start_ms: 0, end_ms: 100, lang: "ja".into(), source: "はい。".into(), translation: "是。".into(), srt_audio_ms: None, speaker: None }];
         let omit = || ReviewEdit { index: 0, translation: None, excluded: true };
         assert_eq!(reviewed_srt(&entries, &[omit()], false), Err("E_REVIEW_EMPTY"));
         assert_eq!(reviewed_srt(&entries, &[omit(), omit()], false), Err("E_REVIEW_INVALID"));

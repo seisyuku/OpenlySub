@@ -44,13 +44,17 @@ const VAD_MAX_OPTIONS: &[u8] = &[6, 8, 10, 12, 15];
 const VAD_BATCH_OPTIONS: &[u8] = &[1, 2, 4];
 
 const ANIME: VadSettings = VadSettings {
-    silence_ms: 350, threshold_percent: 55, min_speech_ms: 120,
-    pad_ms: Some(150), max_speech_s: 10, batch_frames: 2, preset_id: Some(VadPreset::Anime),
+    silence_ms: 220, threshold_percent: 50, min_speech_ms: 0,
+    pad_ms: None, max_speech_s: 15, batch_frames: 4, preset_id: Some(VadPreset::Anime),
+};
+const FAST: VadSettings = VadSettings {
+    silence_ms: 220, threshold_percent: 55, min_speech_ms: 120,
+    pad_ms: Some(150), max_speech_s: 10, batch_frames: 2, preset_id: Some(VadPreset::Fast),
 };
 const VAD_PRESETS: &[(&str, VadSettings)] = &[
     ("anime", ANIME),
-    ("fast", VadSettings { preset_id: Some(VadPreset::Fast), silence_ms: 220, ..ANIME }),
-    ("action", VadSettings { preset_id: Some(VadPreset::Action), threshold_percent: 70, pad_ms: Some(180), ..ANIME }),
+    ("fast", FAST),
+    ("action", VadSettings { preset_id: Some(VadPreset::Action), silence_ms: 350, threshold_percent: 70, pad_ms: Some(180), ..FAST }),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,7 +99,8 @@ impl Default for VadSettings {
 impl VadSettings {
     fn migrate_named_preset(&mut self) {
         // A saved name only moves forward when its parameters match the previous preset exactly.
-        for (_, preset) in VAD_PRESETS {
+        // The new Anime combination is applied only through an explicit selection.
+        for (_, preset) in VAD_PRESETS.iter().filter(|(id, _)| *id != "anime") {
             let previous = VadSettings { silence_ms: 350, min_speech_ms: 150, ..*preset };
             if *self == previous {
                 *self = *preset;
@@ -681,7 +686,7 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
     };
     log::info!("start: {kind}, {} device", if device.is_some() { "chosen" } else { "default" });
     let (audio_tx, audio_rx) = mpsc::channel::<Vec<f32>>();
-    let (ev_tx, ev_rx) = mpsc::channel::<(Event, usize)>();
+    let (ev_tx, ev_rx) = mpsc::channel::<(Event, usize, Option<openlysub_core::gap_audio::Gap>)>();
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
     let (vad_path, selection) = {
         let engines = st.engines.lock().unwrap();
@@ -691,6 +696,7 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
     let mut vad = engine::Silero::load(&vad_path.to_string_lossy())?;
     let cap = capture::start(&s.source, audio_tx)?;
     let endpoint = s.vad.endpoint();
+    let can_recover = matches!(selection.asr.as_str(), speech_asr::WHISPER | speech_asr::WHISPER_Q8);
     log::info!(
         "VAD: silence_ms={}, start_threshold={:.2}, continue_threshold={:.2}, min_speech_ms={}, pre_roll_ms={}, post_roll_ms={}, max_ms={}, batch_frames={}, forced_overlap_ms={}",
         endpoint.silence_ms, endpoint.threshold, endpoint.threshold - 0.15, endpoint.min_speech_ms,
@@ -712,9 +718,13 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
     let capture_review = retain_audio.then(|| st.history_audio.clone());
     std::thread::spawn(move || {
         let mut ep = Endpointer::new(endpoint);
+        let mut gap_audio = can_recover.then(|| openlysub_core::gap_audio::GapAudio::new(endpoint.max_ms, endpoint.threshold));
         let mut out = Vec::new();
         let mut pos = 0;
         for chunk in audio_rx {
+            if let Some(audio) = &mut gap_audio {
+                audio.push(&chunk);
+            }
             if let Some(shared) = &capture_review {
                 let mut audio = shared.lock().unwrap();
                 if audio.session_id == session_id {
@@ -725,12 +735,17 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
             }
             pos += chunk.len();
             ep.commit(committed_ep.load(Ordering::SeqCst));
-            if let Err(err) = ep.push(&chunk, &mut vad, &mut out) {
+            if let Err(err) = ep.push_with_scores(&chunk, &mut vad, &mut out, |scores| {
+                if let Some(audio) = &mut gap_audio {
+                    audio.push_scores(scores);
+                }
+            }) {
                 report(&vad_app, err);
                 return;
             }
             for e in out.drain(..) {
-                if ev_tx.send((e, pos)).is_err() {
+                let gap = gap_audio.as_mut().and_then(|audio| audio.between(&e));
+                if ev_tx.send((e, pos, gap)).is_err() {
                     return;
                 }
             }
@@ -778,8 +793,12 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
             // Under load, skip stale partials: keep every final and only the newest partial.
             let batch: Vec<_> = std::iter::once(first).chain(ev_rx.try_iter()).collect();
             let n = batch.len();
-            let batch = batch.into_iter().enumerate().filter(|(i, (e, _))| e.is_final() || *i == n - 1).map(|(_, x)| x);
-            for (ev, pos) in batch {
+            let recover = session.cfg.recover_short_turns && session.cfg.source_lang.as_deref() == Some("ja");
+            for (i, (ev, pos, gap)) in batch.into_iter().enumerate() {
+                let handle = ev.is_final() || i == n - 1;
+                if !handle && !(recover && gap.is_some()) {
+                    continue;
+                }
                 session.tick(pos - seen);
                 seen = pos;
                 let mut g = engines.lock().unwrap();
@@ -789,8 +808,15 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
                     return;
                 }
                 let (asr, mt): (&mut dyn Asr, &mut dyn Translator) = (&mut e.asr, &mut e.mt);
-                if let Err(err) = session.handle(ev, asr, mt, &mut emit) {
-                    report(&emit_app, err);
+                if let Some(gap) = gap.filter(|_| recover) {
+                    if let Err(err) = session.recover_gap(&gap, asr, mt, &mut emit) {
+                        log::warn!("Short dialogue recovery failed: {err}");
+                    }
+                }
+                if handle {
+                    if let Err(err) = session.handle(ev, asr, mt, &mut emit) {
+                        report(&emit_app, err);
+                    }
                 }
                 committed.store(session.committed(), Ordering::SeqCst);
             }
@@ -1719,6 +1745,7 @@ mod tests {
     fn vad_settings_keep_the_current_defaults_and_restore_a_saved_combination() {
         let defaults: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(defaults.vad, VadSettings { silence_ms: 600, threshold_percent: 50, ..VadSettings::default() });
+        assert!(!defaults.session.recover_short_turns);
         let mut settings: Settings = serde_json::from_str(r#"{"vad":{"silence_ms":450,"threshold_percent":45}}"#).unwrap();
         settings.vad.normalize();
         let loaded: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
@@ -1735,19 +1762,33 @@ mod tests {
     }
 
     #[test]
-    fn anime_presets_apply_supported_endpoint_settings() {
-        for (id, preset) in VAD_PRESETS {
+    fn vad_presets_apply_supported_endpoint_settings() {
+        for (_, preset) in VAD_PRESETS {
             let mut normalized = *preset;
             normalized.normalize();
             assert_eq!(*preset, normalized);
-            let endpoint = preset.endpoint();
-            assert_eq!(endpoint.threshold, if *id == "action" { 0.70 } else { 0.55 });
-            assert_eq!(endpoint.silence_ms, if *id == "fast" { 220 } else { 350 });
-            assert_eq!((endpoint.min_speech_ms, endpoint.max_ms), (120, 10_000));
         }
-        let endpoint = ANIME.endpoint();
-        assert_eq!((endpoint.pre_roll_ms, endpoint.post_roll_ms, endpoint.max_overlap_ms), (150, 150, 150));
-        assert_eq!(endpoint.batch_frames, 2);
+        assert_eq!(ANIME, VadSettings { silence_ms: 220, preset_id: Some(VadPreset::Anime), ..VadSettings::default() });
+        let fast = FAST.endpoint();
+        assert_eq!((fast.silence_ms, fast.threshold, fast.min_speech_ms, fast.max_ms), (220, 0.55, 120, 10_000));
+        assert_eq!((fast.pre_roll_ms, fast.post_roll_ms, fast.batch_frames), (150, 150, 2));
+        let action = VAD_PRESETS[2].1.endpoint();
+        assert_eq!((action.silence_ms, action.threshold, action.pre_roll_ms, action.post_roll_ms), (350, 0.70, 180, 180));
+    }
+
+    #[test]
+    fn legacy_anime_presets_keep_their_values_as_custom_settings() {
+        for min_speech_ms in [120, 150] {
+            let mut saved = Settings {
+                vad: VadSettings { silence_ms: 350, min_speech_ms, preset_id: Some(VadPreset::Anime), ..FAST },
+                ..Settings::default()
+            };
+            let previous = saved.vad;
+            saved.migrate();
+            saved.vad.normalize();
+            assert_eq!(saved.vad, VadSettings { preset_id: None, ..previous });
+            assert!(!saved.session.recover_short_turns);
+        }
     }
 
     #[test]
@@ -1757,7 +1798,7 @@ mod tests {
         ).unwrap();
         settings.migrate();
         settings.vad.normalize();
-        assert_eq!(settings.vad, VadSettings { preset_id: None, pad_ms: Some(200), ..ANIME });
+        assert_eq!(settings.vad, VadSettings { silence_ms: 350, preset_id: None, pad_ms: Some(200), ..FAST });
     }
 
     #[test]

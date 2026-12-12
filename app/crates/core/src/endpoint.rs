@@ -55,6 +55,12 @@ pub enum Event {
 }
 
 impl Event {
+    pub fn start(&self) -> usize {
+        match self {
+            Self::Partial { start, .. } | Self::Final { start, .. } | Self::Split { start, .. } => *start,
+        }
+    }
+
     pub fn pcm(&self) -> &[f32] {
         match self {
             Event::Partial { pcm, .. } | Event::Final { pcm, .. } | Event::Split { pcm, .. } => pcm,
@@ -99,6 +105,11 @@ impl Endpointer {
     }
 
     pub fn push(&mut self, pcm: &[f32], vad: &mut dyn Vad, out: &mut Vec<Event>) -> Result<(), String> {
+        self.push_with_scores(pcm, vad, out, |_| {})
+    }
+
+    /// Report the scores for processed frames in stream order, including discarded audio.
+    pub fn push_with_scores(&mut self, pcm: &[f32], vad: &mut dyn Vad, out: &mut Vec<Event>, mut observe: impl FnMut(&[f32])) -> Result<(), String> {
         let ms = |n: usize| n * 1000 / RATE;
         self.pending.extend_from_slice(pcm);
         if self.pending.len() < self.cfg.batch_frames.max(1) * FRAME {
@@ -110,6 +121,7 @@ impl Endpointer {
         if probs.len() != n / FRAME {
             return Err("VAD returned an unexpected number of frame scores".into());
         }
+        observe(&probs);
         for (frame, p) in pcm.chunks(FRAME).zip(probs) {
             self.pos += frame.len();
             let speaking = p >= if self.buf.is_empty() { self.cfg.threshold } else { self.cfg.threshold - 0.15 };
