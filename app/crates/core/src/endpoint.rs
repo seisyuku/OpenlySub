@@ -38,7 +38,7 @@ pub struct EndpointConfig {
 impl Default for EndpointConfig {
     fn default() -> Self {
         Self {
-            threshold: 0.5, silence_ms: 600, partial_every_ms: 1000, max_ms: 15_000,
+            threshold: 0.5, silence_ms: 350, partial_every_ms: 1000, max_ms: 15_000,
             pre_roll_ms: 200, post_roll_ms: 0, min_speech_ms: 0, batch_frames: 4, max_overlap_ms: 0,
         }
     }

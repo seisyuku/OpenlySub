@@ -44,11 +44,11 @@ const VAD_MAX_OPTIONS: &[u8] = &[6, 8, 10, 12, 15];
 const VAD_BATCH_OPTIONS: &[u8] = &[1, 2, 4];
 
 const ANIME: VadSettings = VadSettings {
-    silence_ms: 220, threshold_percent: 50, min_speech_ms: 0,
+    silence_ms: 350, threshold_percent: 50, min_speech_ms: 0,
     pad_ms: None, max_speech_s: 15, batch_frames: 4, preset_id: Some(VadPreset::Anime),
 };
 const FAST: VadSettings = VadSettings {
-    silence_ms: 220, threshold_percent: 55, min_speech_ms: 120,
+    silence_ms: 300, threshold_percent: 55, min_speech_ms: 120,
     pad_ms: Some(150), max_speech_s: 10, batch_frames: 2, preset_id: Some(VadPreset::Fast),
 };
 const VAD_PRESETS: &[(&str, VadSettings)] = &[
@@ -97,9 +97,21 @@ impl Default for VadSettings {
 }
 
 impl VadSettings {
-    fn migrate_named_preset(&mut self) {
-        // A saved name only moves forward when its parameters match the previous preset exactly.
-        // The new Anime combination is applied only through an explicit selection.
+    fn migrate_preset(&mut self, recover_short_turns: bool) {
+        let default = Self::default();
+        let previous = [
+            (Self { silence_ms: 600, ..default }, !recover_short_turns, default),
+            (Self { silence_ms: 220, ..ANIME }, recover_short_turns, ANIME),
+            (Self { silence_ms: 220, ..FAST }, true, FAST),
+        ];
+        for (old, matches_recovery, current) in previous {
+            if matches_recovery && *self == old {
+                *self = current;
+                return;
+            }
+        }
+
+        // The older named presets only migrate when their full parameters match.
         for (_, preset) in VAD_PRESETS.iter().filter(|(id, _)| *id != "anime") {
             let previous = VadSettings { silence_ms: 350, min_speech_ms: 150, ..*preset };
             if *self == previous {
@@ -211,7 +223,7 @@ impl Settings {
     /// until the next settings save rewrites the file without them (a write here could fail or
     /// race the UI rewriting settings.json, so it is not done at startup).
     fn migrate(&mut self) {
-        self.vad.migrate_named_preset();
+        self.vad.migrate_preset(self.session.recover_short_turns);
         let (whisper_gpu, gpu_layers) = (self.whisper_gpu, self.gpu_layers);
         openlysub_core::device::apply_legacy(&mut self.asr_device, &mut self.translator_device, whisper_gpu, gpu_layers);
         self.whisper_gpu = None;
@@ -1744,7 +1756,7 @@ mod tests {
     #[test]
     fn vad_settings_keep_the_current_defaults_and_restore_a_saved_combination() {
         let defaults: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(defaults.vad, VadSettings { silence_ms: 600, threshold_percent: 50, ..VadSettings::default() });
+        assert_eq!(defaults.vad, VadSettings { silence_ms: 350, threshold_percent: 50, ..VadSettings::default() });
         assert!(!defaults.session.recover_short_turns);
         let mut settings: Settings = serde_json::from_str(r#"{"vad":{"silence_ms":450,"threshold_percent":45}}"#).unwrap();
         settings.vad.normalize();
@@ -1758,7 +1770,7 @@ mod tests {
 
         let mut invalid: Settings = serde_json::from_str(r#"{"vad":{"silence_ms":42,"threshold_percent":40}}"#).unwrap();
         invalid.vad.normalize();
-        assert_eq!(invalid.vad, VadSettings { silence_ms: 600, threshold_percent: 40, ..VadSettings::default() });
+        assert_eq!(invalid.vad, VadSettings { silence_ms: 350, threshold_percent: 40, ..VadSettings::default() });
     }
 
     #[test]
@@ -1768,12 +1780,39 @@ mod tests {
             normalized.normalize();
             assert_eq!(*preset, normalized);
         }
-        assert_eq!(ANIME, VadSettings { silence_ms: 220, preset_id: Some(VadPreset::Anime), ..VadSettings::default() });
+        assert_eq!(ANIME, VadSettings { preset_id: Some(VadPreset::Anime), ..VadSettings::default() });
         let fast = FAST.endpoint();
-        assert_eq!((fast.silence_ms, fast.threshold, fast.min_speech_ms, fast.max_ms), (220, 0.55, 120, 10_000));
+        assert_eq!((fast.silence_ms, fast.threshold, fast.min_speech_ms, fast.max_ms), (300, 0.55, 120, 10_000));
         assert_eq!((fast.pre_roll_ms, fast.post_roll_ms, fast.batch_frames), (150, 150, 2));
         let action = VAD_PRESETS[2].1.endpoint();
         assert_eq!((action.silence_ms, action.threshold, action.pre_roll_ms, action.post_roll_ms), (350, 0.70, 180, 180));
+    }
+
+    #[test]
+    fn previous_vad_presets_upgrade_without_changing_custom_values_or_recovery() {
+        let default = VadSettings::default();
+        let previous_default = VadSettings { silence_ms: 600, ..default };
+        let previous_anime = VadSettings { silence_ms: 220, ..ANIME };
+        let previous_fast = VadSettings { silence_ms: 220, ..FAST };
+        let custom = VadSettings { threshold_percent: 45, preset_id: None, ..previous_default };
+        for (vad, recover, expected) in [
+            (previous_default, false, default),
+            (previous_anime, true, ANIME),
+            (previous_fast, false, FAST),
+            (previous_fast, true, FAST),
+            (previous_default, true, previous_default),
+            (previous_anime, false, VadSettings { preset_id: None, ..previous_anime }),
+            (custom, false, custom),
+        ] {
+            let mut saved = Settings { vad, ..Settings::default() };
+            saved.session.recover_short_turns = recover;
+            for _ in 0..2 {
+                saved.migrate();
+                saved.vad.normalize();
+                assert_eq!(saved.vad, expected);
+                assert_eq!(saved.session.recover_short_turns, recover);
+            }
+        }
     }
 
     #[test]
