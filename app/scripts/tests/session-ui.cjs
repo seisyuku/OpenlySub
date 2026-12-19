@@ -37,6 +37,10 @@ async function main(){
  assert(shell.innerHTML.includes('STOP')&&!disabled());
  run(app,'snap.settings.selection.asr="missing";render()');
  console.log('J6 running=true, changed selection to missing, stop disabled:',disabled());
- assert(disabled()&&shell.innerHTML.includes("STOP"));
+ assert(!disabled()&&shell.innerHTML.includes("STOP"));
+ run(app,'snap.phase="stopping";render()');
+ assert(disabled());
+ run(app,'snap.running=false;snap.phase="idle";render()');
+ assert(disabled()&&shell.innerHTML.includes("START"));
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

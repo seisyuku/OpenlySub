@@ -71,3 +71,48 @@ fn offline_playback() {
         println!("PLAY {name} {}", serde_json::json!({"finals":finals,"ranges":spans}));
     }
 }
+
+#[test]
+fn stop_during_inference_joins_producer_before_completion() {
+    let mut control = Lifecycle::default();
+    let task = control.reserve().unwrap().unwrap();
+    assert!(control.ready(&task));
+    let (active, wait) = mpsc::channel();
+    let (release, block) = mpsc::channel();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| run_workers(&task, || {
+            while !task.cancelled() { std::thread::yield_now(); }
+            done.store(true, Ordering::Release);
+            Ok(())
+        }, move || {
+            active.send(()).unwrap();
+            block.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        }));
+        wait.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        assert!(control.stop());
+        assert!(control.active() && control.reserve().is_err());
+        release.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+        assert!(done.load(Ordering::Acquire));
+        assert!(control.finish(&task, false));
+    });
+}
+
+#[test]
+fn producer_failure_and_panic_release_the_session() {
+    for panic in [false, true] {
+        let mut control = Lifecycle::default();
+        let task = control.reserve().unwrap().unwrap();
+        assert!(control.ready(&task));
+        let (tx, rx) = mpsc::channel::<()>();
+        let result = run_workers(&task, move || {
+            drop(tx);
+            if panic { panic!("simulated VAD panic"); }
+            Err("capture disconnected".into())
+        }, || assert!(rx.recv().is_err()));
+        assert!(result.is_err() && task.cancelled());
+        assert!(control.finish(&task, true));
+        assert!(control.reserve().unwrap().is_some());
+    }
+}

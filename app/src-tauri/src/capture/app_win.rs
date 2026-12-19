@@ -110,13 +110,13 @@ fn root_pid(sys: &System, name: &str) -> Option<u32> {
 }
 
 /// Start capturing `app`'s audio. Returns the stop flag once the stream is running.
-pub fn start(app: &str, tx: Sender<Vec<f32>>) -> Result<Arc<AtomicBool>, String> {
+pub fn start(app: &str, tx: Sender<Vec<f32>>) -> Result<super::Capture, String> {
     let pid = root_pid(&processes()?, app).ok_or(super::ERR_APP_NOT_RUNNING)?;
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     // The COM objects stay on the thread that created them.
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let open = || -> Result<_, WasapiError> {
             initialize_mta().ok()?;
             let mut client = AudioClient::new_application_loopback_client(pid, true)?;
@@ -139,10 +139,15 @@ pub fn start(app: &str, tx: Sender<Vec<f32>>) -> Result<Arc<AtomicBool>, String>
             if event.wait_for_event(100).is_err() {
                 continue;
             }
-            while capture.get_next_packet_size().ok().flatten().unwrap_or(0) > 0 {
+            while !flag.load(Ordering::Relaxed) {
+                match capture.get_next_packet_size() {
+                    Ok(None | Some(0)) => break,
+                    Ok(Some(_)) => {}
+                    Err(e) => { log::error!("capture packet: {e}"); return; }
+                }
                 if let Err(e) = capture.read_from_device_to_deque(&mut bytes) {
                     log::error!("capture error: {e}");
-                    break;
+                    return;
                 }
             }
             let _ = tx.send(rs.push(&f32_pcm(bytes.make_contiguous(), false), CHANNELS));
@@ -150,6 +155,7 @@ pub fn start(app: &str, tx: Sender<Vec<f32>>) -> Result<Arc<AtomicBool>, String>
         }
         let _ = client.stop_stream();
     });
+    let capture = super::Capture { stop, thread: Some(thread) };
     ready_rx.recv().map_err(|e| e.to_string())??;
-    Ok(stop)
+    Ok(capture)
 }

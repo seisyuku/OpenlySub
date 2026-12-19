@@ -48,11 +48,11 @@ pub fn apps() -> Result<Vec<(String, String)>, String> {
 ///
 /// The stream is created, started, and dropped on its own thread because `SCStream` is not
 /// `Send` everywhere it touches AppKit; the stop flag is polled there.
-pub fn start(app: Option<String>, tx: Sender<Vec<f32>>) -> Result<Arc<AtomicBool>, String> {
+pub fn start(app: Option<String>, tx: Sender<Vec<f32>>) -> Result<super::Capture, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("sck-audio".into())
         .spawn(move || match open(app.as_deref(), tx) {
             Ok(stream) => {
@@ -70,10 +70,11 @@ pub fn start(app: Option<String>, tx: Sender<Vec<f32>>) -> Result<Arc<AtomicBool
             }
         })
         .map_err(|error| format!("{ERR_AUDIO}|failed to spawn capture thread: {error}"))?;
+    let capture = super::Capture { stop, thread: Some(thread) };
     ready_rx
         .recv()
         .map_err(|error| format!("{ERR_AUDIO}|capture thread stopped: {error}"))??;
-    Ok(stop)
+    Ok(capture)
 }
 
 fn open(app: Option<&str>, tx: Sender<Vec<f32>>) -> Result<SCStream, String> {

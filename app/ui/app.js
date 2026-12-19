@@ -525,8 +525,8 @@ function render() {
     <nav>${Object.keys(PAGES).map((p) => `<button data-act="nav" data-id="${p}" class="${p === page ? "on" : ""}">${t("nav_" + p)}${p === "models" && !ready ? ' <span class="dot warn"></span>' : ""}</button>`).join("")}</nav>
     <div class="spacer"></div>
     <button id="overlay-toggle" class="ovtoggle${snap.overlay_visible ? " on" : ""}" role="switch" aria-checked="${snap.overlay_visible ? "true" : "false"}" title="${esc(snap.overlay_visible ? t("hide_overlay") : t("show_overlay"))}"><span class="lbl">${t("overlay_toggle")}</span><span class="track"><span class="knob"></span></span></button>
-    ${btn("toggle", snap.running ? t("stop") : t("start"), { cls: `start ${snap.running ? "running" : "primary"}`, disabled: !ready || busy.has("vad-save") || busy.has("review-audio-next") })}
-    <p class="hint">${snap.running ? `<span class="dot live"></span>${t("live")}` : ready ? `${t("hotkey")}: <code>${esc(s.hotkey)}</code>` : t("need_setup")}</p>
+    ${btn("toggle", snap.running ? t("stop") : t("start"), { cls: `start ${snap.running ? "running" : "primary"}`, disabled: snap.running ? snap.phase === "stopping" : (!ready || busy.has("vad-save") || busy.has("review-audio-next")) })}
+    <p class="hint">${snap.running ? `<span class="dot live"></span>${t(["starting", "stopping"].includes(snap.phase) ? snap.phase : "live")}` : ready ? `${t("hotkey")}: <code>${esc(s.hotkey)}</code>` : t("need_setup")}</p>
     <select data-k="ui_lang" data-t="str" aria-label="${t("ui_lang")}">${opts([["en", "English"], ["ja", "日本語"], ["zh-hant", "繁體中文"], ["zh-hans", "简体中文"]], s.ui_lang)}</select>
   </aside>
   <section id="page" data-page="${page}">${updateBanner()}${PAGES[page]()}</section>`;
@@ -845,6 +845,7 @@ listen("update-download", (e) => {
   bar.value = e.payload.done;
   $("[data-upct]").textContent = `${Math.floor((100 * e.payload.done) / e.payload.total)}%`;
 });
+listen("session-phase", () => refresh());
 listen("running", (e) => {
   if (e.payload) {
     stopReviewPlayback();

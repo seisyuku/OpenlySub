@@ -66,24 +66,28 @@ fn find(mut it: impl Iterator<Item = cpal::Device>, want: &str) -> Option<cpal::
 
 pub struct Capture {
     stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if self.thread.take().is_some_and(|t| t.join().is_err()) {
+            log::error!("capture thread panicked");
+        }
     }
 }
 
 pub fn start(src: &Source, tx: Sender<Vec<f32>>) -> Result<Capture, String> {
     #[cfg(target_os = "macos")]
     match src {
-        Source::System { .. } => return sck::start(None, tx).map(|stop| Capture { stop }),
-        Source::App { device } => return sck::start(Some(device.clone().ok_or(ERR_APP_NOT_RUNNING)?), tx).map(|stop| Capture { stop }),
+        Source::System { .. } => return sck::start(None, tx),
+        Source::App { device } => return sck::start(Some(device.clone().ok_or(ERR_APP_NOT_RUNNING)?), tx),
         Source::Mic { .. } => {}
     }
     #[cfg(windows)]
     if let Source::App { device } = src {
-        return app_win::start(device.as_deref().ok_or(ERR_APP_NOT_RUNNING)?, tx).map(|stop| Capture { stop });
+        return app_win::start(device.as_deref().ok_or(ERR_APP_NOT_RUNNING)?, tx);
     }
     start_cpal(src, tx)
 }
@@ -120,10 +124,14 @@ fn start_cpal(src: &Source, tx: Sender<Vec<f32>>) -> Result<Capture, String> {
     let flag = stop.clone();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     // cpal streams are !Send on some hosts, so the stream lives and dies on its own thread.
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let channels = config.channels() as usize;
         let mut rs = Resampler::new(config.sample_rate() as usize);
-        let err = |e| log::error!("capture error: {e}");
+        let failed = flag.clone();
+        let err = move |e| {
+            log::error!("capture error: {e}");
+            failed.store(true, Ordering::Release);
+        };
         let cfg = config.config();
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => device.build_input_stream(cfg, move |d: &[f32], _: &_| { let _ = tx.send(rs.push(d, channels)); }, err, None),
@@ -158,6 +166,7 @@ fn start_cpal(src: &Source, tx: Sender<Vec<f32>>) -> Result<Capture, String> {
         }
         drop(stream);
     });
+    let capture = Capture { stop, thread: Some(thread) };
     ready_rx.recv().map_err(|e| e.to_string())??;
-    Ok(Capture { stop })
+    Ok(capture)
 }

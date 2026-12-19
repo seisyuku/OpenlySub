@@ -3,6 +3,8 @@ mod capture;
 mod download;
 mod engine;
 mod hw;
+mod lifecycle;
+use lifecycle::{Lifecycle, Maintenance, Phase, Ticket};
 mod profile;
 #[cfg(windows)]
 mod single_instance;
@@ -273,22 +275,13 @@ impl Asr for Recognition {
     }
 }
 
-struct Running {
-    _capture: capture::Capture,
-    stop_tx: mpsc::Sender<()>,
-    /// Identifies this session so a delayed hide cannot hide a newer session's overlay.
-    id: u64,
-    /// Joined after stop so the overlay is hidden only once the last utterance is shown.
-    session: std::thread::JoinHandle<()>,
-}
-
 #[derive(Default)]
 struct App {
     /// Shared with the session thread, which copies `session` from it before every utterance so
     /// that edits made on the Translate page apply without stopping and starting again.
     settings: Arc<Mutex<Settings>>,
     engines: Arc<Mutex<Option<Engines>>>,
-    running: Mutex<Option<Running>>,
+    running: Mutex<Lifecycle>,
     history: Arc<Mutex<Vec<Entry>>>,
     history_review: Mutex<Option<HistoryReview>>,
     history_audio: Arc<Mutex<HistoryAudio>>,
@@ -399,6 +392,7 @@ struct Snapshot {
     registry: Registry,
     downloaded: Vec<String>,
     running: bool,
+    phase: Phase,
     review_audio_next: bool,
     overlay_visible: bool,
     models_dir: PathBuf,
@@ -420,8 +414,10 @@ fn snapshot(app: AppHandle, st: State<App>) -> Result<Snapshot, String> {
     let registry = registry(&app)?;
     let dir = models_dir(&app, &settings);
     let downloaded = registry.models.iter().filter(|m| download::present(&dir.join(&m.file), m.size)).map(|m| m.id.clone()).collect();
+    let phase = st.running.lock().unwrap().phase();
     Ok(Snapshot {
-        running: st.running.lock().unwrap().is_some(),
+        running: matches!(phase, Phase::Starting | Phase::Running | Phase::Stopping),
+        phase,
         review_audio_next: st.review_audio_next.load(Ordering::Relaxed),
         overlay_visible: st.overlay_visible.load(Ordering::Relaxed),
         terms_accepted: terms_accepted(&app),
@@ -569,6 +565,7 @@ async fn download(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
 #[tauri::command]
 fn delete_model(app: AppHandle, st: State<App>, id: String) -> Result<(), String> {
     let s = st.settings.lock().unwrap().clone();
+    let _lease = Maintenance::begin(&st.running)?;
     let m = registry(&app)?.get(&id).cloned().ok_or("unknown model")?;
     let mut eng = st.engines.lock().unwrap();
     if eng.as_ref().is_some_and(|e| [&e.cfg.ids.asr, &e.cfg.ids.translator, &e.cfg.ids.vad].contains(&&id)) {
@@ -585,8 +582,7 @@ fn gpu_available(app: &AppHandle) -> bool {
     GPU_BUILD && hw::cached(&config_dir(app)).map_or(true, |c| c.hardware.gpu.is_some())
 }
 
-fn ensure_engines(app: &AppHandle, st: &App) -> Result<(), String> {
-    let s = st.settings.lock().unwrap().clone();
+fn ensure_engines(app: &AppHandle, st: &App, s: &Settings) -> Result<(), String> {
     let sel = s.selection.clone().ok_or("no models selected")?;
     let gpu = gpu_available(app);
     let cfg = EngineConfig {
@@ -602,11 +598,13 @@ fn ensure_engines(app: &AppHandle, st: &App) -> Result<(), String> {
     if eng.as_ref().is_some_and(|e| e.cfg == cfg) {
         return Ok(());
     }
-    *eng = None;
+    let old = eng.take();
+    drop(eng);
+    drop(old);
     log::info!("loading models {:?}, asr_gpu {}, gpu_layers {}", cfg.ids, cfg.asr_gpu, cfg.gpu_layers);
     let (asr, vad_path, mt) = load_engines(app, &cfg)?;
     log::info!("models loaded");
-    *eng = Some(Engines { cfg, asr, vad_path, mt });
+    *st.engines.lock().unwrap() = Some(Engines { cfg, asr, vad_path, mt });
     Ok(())
 }
 
@@ -647,13 +645,15 @@ struct Bench {
 async fn benchmark(app: AppHandle) -> Result<Bench, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let st = app.state::<App>();
-        ensure_engines(&app, &st)?;
+        let _lease = Maintenance::begin(&st.running)?;
+        let settings = st.settings.lock().unwrap().clone();
+        ensure_engines(&app, &st, &settings)?;
         // Read the tier before locking the engines. The session thread takes the settings lock and
         // then the engines lock, so keeping that order here avoids an inversion if a session starts
         // while the benchmark runs.
         let cur = st.settings.lock().unwrap().tier.unwrap_or(Tier::Mid);
         let mut eng = st.engines.lock().unwrap();
-        let e = eng.as_mut().unwrap();
+        let e = eng.as_mut().ok_or("models not loaded")?;
         let secs = 5.0;
         let clip: Vec<f32> = (0..(16_000.0 * secs) as usize).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
         let t0 = Instant::now();
@@ -681,16 +681,52 @@ async fn benchmark(app: AppHandle) -> Result<Bench, String> {
 
 #[tauri::command]
 fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
-    let mut running = st.running.lock().unwrap();
-    if running.is_some() {
-        return Ok(());
+    if !terms_accepted(&app) { return Err("terms not accepted".into()); }
+    let Some(ticket) = st.running.lock().unwrap().reserve()? else { return Ok(()) };
+    let settings = st.settings.lock().unwrap().clone();
+    let owner = app.clone();
+    let task = ticket.clone();
+    let _ = app.emit("session-phase", Phase::Starting);
+    let spawned = std::thread::Builder::new().name("session-owner".into()).spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_session(&owner, &task, settings)
+        })).unwrap_or_else(|_| Err("session worker panicked".into()));
+        finish_session(&owner, &task, result);
+    });
+    if let Err(err) = spawned {
+        finish_session(&app, &ticket, Err(err.to_string()));
+        return Err(err.to_string());
     }
-    if !terms_accepted(&app) {
-        return Err("terms not accepted".into());
+    Ok(())
+}
+
+fn finish_session(app: &AppHandle, ticket: &Ticket, result: Result<(), String>) {
+    let st = app.state::<App>();
+    let displayed = st.session_seq.load(Ordering::SeqCst) == ticket.id;
+    let phase = {
+        let mut control = st.running.lock().unwrap();
+        if !control.finish(ticket, result.is_err()) { return; }
+        if displayed { st.overlay_hide_pending.store(true, Ordering::SeqCst); }
+        control.phase()
+    };
+    if let Err(err) = result { report(app, err); }
+    let _ = app.emit("session-phase", phase);
+    let _ = app.emit("running", false);
+    if displayed {
+        let hide_app = app.clone();
+        let id = ticket.id;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            hide_overlay_if_session(&hide_app, id);
+        });
     }
-    ensure_engines(&app, &st)?;
-    let s = st.settings.lock().unwrap().clone();
-    // Not the device name: it is often the owner's name ("Taro's AirPods").
+}
+
+fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings) -> Result<(), String> {
+    let st = app.state::<App>();
+    if ticket.cancelled() { return Ok(()); }
+    ensure_engines(app, &st, &s)?;
+    if ticket.cancelled() { return Ok(()); }
     let (kind, device) = match &s.source {
         Source::System { device } => ("system audio", device),
         Source::Mic { device } => ("microphone", device),
@@ -699,13 +735,14 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
     log::info!("start: {kind}, {} device", if device.is_some() { "chosen" } else { "default" });
     let (audio_tx, audio_rx) = mpsc::channel::<Vec<f32>>();
     let (ev_tx, ev_rx) = mpsc::channel::<(Event, usize, Option<openlysub_core::gap_audio::Gap>)>();
-    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+
     let (vad_path, selection) = {
         let engines = st.engines.lock().unwrap();
         let engine = engines.as_ref().ok_or("models not loaded")?;
         (engine.vad_path.clone(), engine.cfg.ids.clone())
     };
     let mut vad = engine::Silero::load(&vad_path.to_string_lossy())?;
+    if ticket.cancelled() { return Ok(()); }
     let cap = capture::start(&s.source, audio_tx)?;
     let endpoint = s.vad.endpoint();
     let can_recover = matches!(selection.asr.as_str(), speech_asr::WHISPER | speech_asr::WHISPER_Q8);
@@ -714,26 +751,39 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
         endpoint.silence_ms, endpoint.threshold, endpoint.threshold - 0.15, endpoint.min_speech_ms,
         endpoint.pre_roll_ms, endpoint.post_roll_ms, endpoint.max_ms, endpoint.batch_frames, endpoint.max_overlap_ms
     );
-    let vad_app = app.clone();
+
     // Stream position the session has committed up to, so the endpointer drops that audio.
     let committed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let committed_ep = committed.clone();
+    let mut control = st.running.lock().unwrap();
+    if !control.ready(ticket) { return Ok(()); }
     let retain_audio = st.review_audio_next.swap(false, Ordering::SeqCst);
     let session_id = {
         let mut history = st.history.lock().unwrap();
-        let id = st.session_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let id = ticket.id;
+        st.session_seq.store(id, Ordering::SeqCst);
         history.clear();
         *st.history_audio.lock().unwrap() = HistoryAudio { session_id: id, recording: retain_audio.then(ReviewRecording::default) };
         *st.history_review.lock().unwrap() = None;
         id
     };
+    drop(control);
+    st.overlay_hide_pending.store(false, Ordering::SeqCst);
+    set_overlay_visible(app, true);
+    let _ = app.emit("running", true);
     let capture_review = retain_audio.then(|| st.history_audio.clone());
-    std::thread::spawn(move || {
+    let producer = move || -> Result<(), String> {
+        let _capture = cap;
         let mut ep = Endpointer::new(endpoint);
         let mut gap_audio = can_recover.then(|| openlysub_core::gap_audio::GapAudio::new(endpoint.max_ms, endpoint.threshold));
         let mut out = Vec::new();
         let mut pos = 0;
-        for chunk in audio_rx {
+        while !ticket.cancelled() {
+            let chunk = match audio_rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(chunk) => chunk,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err("audio capture disconnected".into()),
+            };
             if let Some(audio) = &mut gap_audio {
                 audio.push(&chunk);
             }
@@ -747,30 +797,29 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
             }
             pos += chunk.len();
             ep.commit(committed_ep.load(Ordering::SeqCst));
-            if let Err(err) = ep.push_with_scores(&chunk, &mut vad, &mut out, |scores| {
+            ep.push_with_scores(&chunk, &mut vad, &mut out, |scores| {
                 if let Some(audio) = &mut gap_audio {
                     audio.push_scores(scores);
                 }
-            }) {
-                report(&vad_app, err);
-                return;
-            }
+            })?;
             for e in out.drain(..) {
                 let gap = gap_audio.as_mut().and_then(|audio| audio.between(&e));
                 if ev_tx.send((e, pos, gap)).is_err() {
-                    return;
+                    return Ok(());
                 }
             }
         }
-    });
-    let engines = st.engines.clone();
+        Ok(())
+    };
+    // The lifecycle reservation excludes deletion and benchmarking until both workers finish.
+    let mut engines = st.engines.lock().unwrap().take().ok_or("models not loaded")?;
     let history = st.history.clone();
     let history_audio = st.history_audio.clone();
     let session_seq = st.session_seq.clone();
     let live_settings = st.settings.clone();
     let emit_app = app.clone();
     let source_hub = st.source_hub.clone();
-    let session_thread = std::thread::spawn(move || {
+    let consumer = || {
         let mut session = Session::new(s.session.clone());
         if retain_audio {
             session.retain_review_audio();
@@ -780,14 +829,13 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
             load_speaker_models(&emit_app, &s, &mut session);
         }
         let mut seen = 0;
-        let mut stopping = false;
+
         let mut emit = |c: Caption| {
             let _ = emit_app.emit("caption", &c);
             source_hub.send("caption", &serde_json::to_string(&c).unwrap());
         };
         loop {
-            stopping |= stop_rx.try_recv().is_ok();
-            if stopping {
+            if ticket.cancelled() {
                 return;
             }
             let first = match ev_rx.recv_timeout(std::time::Duration::from_millis(200)) {
@@ -795,12 +843,7 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
-            // The Translate page saves settings while translating. Copy them before the engines
-            // are locked below so a language, style, topic or glossary change applies to the next
-            // utterance without a restart. The guard is a temporary of the statement, so the
-            // settings lock is never held while waiting for the engines (the order ensure_engines
-            // and the benchmark use). A poisoned lock must not freeze the settings for the rest of
-            // the session either.
+            // Translation preferences stay live. Engine selection is fixed for this session.
             session.cfg = live_settings.lock().unwrap_or_else(|e| e.into_inner()).session.clone();
             // Under load, skip stale partials: keep every final and only the newest partial.
             let batch: Vec<_> = std::iter::once(first).chain(ev_rx.try_iter()).collect();
@@ -813,19 +856,14 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
                 }
                 session.tick(pos - seen);
                 seen = pos;
-                let mut g = engines.lock().unwrap();
-                let Some(e) = g.as_mut() else { return };
-                stopping |= stop_rx.try_recv().is_ok();
-                if e.cfg.ids != selection || stopping {
-                    return;
-                }
-                let (asr, mt): (&mut dyn Asr, &mut dyn Translator) = (&mut e.asr, &mut e.mt);
+                if ticket.cancelled() { break; }
+                let (asr, mt): (&mut dyn Asr, &mut dyn Translator) = (&mut engines.asr, &mut engines.mt);
                 if let Some(gap) = gap.filter(|_| recover) {
                     if let Err(err) = session.recover_gap(&gap, asr, mt, &mut emit) {
                         log::warn!("Short dialogue recovery failed: {err}");
                     }
                 }
-                if handle {
+                if handle && !ticket.cancelled() {
                     if let Err(err) = session.handle(ev, asr, mt, &mut emit) {
                         report(&emit_app, err);
                     }
@@ -844,12 +882,32 @@ fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
                 }
             }
         }
-    });
-    *running = Some(Running { _capture: cap, stop_tx, id: session_id, session: session_thread });
-    drop(running);
-    st.overlay_hide_pending.store(false, Ordering::SeqCst);
-    set_overlay_visible(&app, true);
-    app.emit("running", true).map_err(|e| e.to_string())
+    };
+    let result = run_workers(ticket, producer, consumer);
+    *st.engines.lock().unwrap() = Some(engines);
+    result
+}
+
+/// Even when inference unwinds, release the producer before the scope joins it.
+fn run_workers(
+    ticket: &Ticket,
+    producer: impl FnOnce() -> Result<(), String> + Send,
+    consumer: impl FnOnce(),
+) -> Result<(), String> {
+    struct Cancel<'a>(&'a Ticket);
+    impl Drop for Cancel<'_> {
+        fn drop(&mut self) { self.0.cancel(); }
+    }
+    std::thread::scope(|scope| {
+        let thread = scope.spawn(move || {
+            let _cancel = Cancel(ticket);
+            producer()
+        });
+        let cancel = Cancel(ticket);
+        consumer();
+        drop(cancel);
+        thread.join().map_err(|_| "VAD worker panicked".to_string())?
+    })
 }
 
 /// Speaker colors (`diarize` builds, the setting on): the speaker embedding model labels each sentence's
@@ -885,34 +943,15 @@ fn load_speaker_models(app: &AppHandle, s: &Settings, session: &mut Session) {
 
 #[tauri::command]
 fn stop(app: AppHandle, st: State<App>) -> Result<(), String> {
-    // Bind first so the `running` mutex guard is released before any window work.
-    let running = st.running.lock().unwrap().take();
-    let Some(running) = running else {
-        // Not translating: make sure a manually shown overlay does not linger, but keep it
-        // while the appearance settings are previewing a sample caption.
-        if !st.overlay_preview.load(Ordering::SeqCst) {
-            set_overlay_visible(&app, false);
-        }
-        return app.emit("running", false).map_err(|e| e.to_string());
-    };
-    let Running { _capture, stop_tx, id, session } = running;
-    let _ = stop_tx.send(());
-    drop(_capture);
-    // The session thread may still be translating the last utterance after stop; hide only once it is
-    // done (plus a short grace period) so the final subtitle is actually shown.
-    st.overlay_hide_pending.store(true, Ordering::SeqCst);
-    let hide_app = app.clone();
-    std::thread::spawn(move || {
-        let _ = session.join();
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        hide_overlay_if_session(&hide_app, id);
-    });
-    app.emit("running", false).map_err(|e| e.to_string())
+    if st.running.lock().unwrap().stop() {
+        let _ = app.emit("session-phase", Phase::Stopping);
+    }
+    Ok(())
 }
 
 fn toggle(app: &AppHandle) {
     let st = app.state::<App>();
-    let running = st.running.lock().unwrap().is_some();
+    let running = st.running.lock().unwrap().active();
     let r = if running { stop(app.clone(), st) } else { start(app.clone(), st) };
     if let Err(e) = r {
         report(app, e);
@@ -1054,7 +1093,7 @@ struct HistoryAudio {
 #[tauri::command]
 fn set_review_audio_next(st: State<App>, enabled: bool) -> Result<(), String> {
     let running = st.running.lock().unwrap();
-    if running.is_some() {
+    if running.active() {
         return Err("E_REVIEW_RUNNING".into());
     }
     st.review_audio_next.store(enabled, Ordering::SeqCst);
@@ -1064,7 +1103,7 @@ fn set_review_audio_next(st: State<App>, enabled: bool) -> Result<(), String> {
 #[tauri::command]
 fn begin_history_review(st: State<App>) -> Result<HistoryReview, String> {
     let running = st.running.lock().unwrap();
-    if running.is_some() {
+    if running.active() {
         return Err("E_REVIEW_RUNNING".into());
     }
     let history = st.history.lock().unwrap();
@@ -1424,7 +1463,7 @@ fn set_overlay_preview(app: AppHandle, st: State<App>, on: bool) {
         st.overlay_preview.store(false, Ordering::SeqCst);
         let _ = app.emit_to("overlay", "overlay-preview", false);
         st.source_hub.send("overlay-preview", "false");
-        let running = st.running.lock().unwrap().is_some();
+        let running = st.running.lock().unwrap().active();
         if !running && !st.preview_prev_visible.load(Ordering::SeqCst) {
             st.overlay_hide_pending.store(false, Ordering::SeqCst);
             set_overlay_visible(&app, false);
@@ -1545,6 +1584,24 @@ fn main() {
         .run(|app, event| match event {
             // Free the models before the process exits. ggml's Metal backend aborts in its exit-time cleanup
             // (ggml_metal_rsets_free) while a loaded model still holds GPU buffers, so every quit crashed.
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                let st = app.state::<App>();
+                let mut state = st.running.lock().unwrap();
+                if state.busy() {
+                    api.prevent_exit();
+                    if !state.exiting {
+                        state.exiting = true;
+                        state.stop();
+                        let handle = app.clone();
+                        std::thread::spawn(move || {
+                            while handle.state::<App>().running.lock().unwrap().busy() {
+                                std::thread::sleep(std::time::Duration::from_millis(25));
+                            }
+                            handle.exit(0);
+                        });
+                    }
+                }
+            }
             tauri::RunEvent::Exit => {
                 app.state::<App>().engines.lock().unwrap().take();
             }
