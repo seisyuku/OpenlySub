@@ -92,6 +92,23 @@ pub fn start(src: &Source, tx: Sender<Vec<f32>>) -> Result<Capture, String> {
     start_cpal(src, tx)
 }
 
+// WASAPI can report a discontinuity when playback resumes after silence.
+// CPAL keeps the stream alive for these notifications.
+fn stream_ended(kind: cpal::ErrorKind) -> bool {
+    !matches!(kind, cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied)
+}
+
+#[test]
+fn playback_discontinuity_does_not_end_capture() {
+    use cpal::ErrorKind::*;
+    for notice in [Xrun, DeviceChanged, RealtimeDenied] {
+        assert!(!stream_ended(notice));
+    }
+    for failure in [StreamInvalidated, DeviceNotAvailable, HostUnavailable] {
+        assert!(stream_ended(failure));
+    }
+}
+
 fn start_cpal(src: &Source, tx: Sender<Vec<f32>>) -> Result<Capture, String> {
     let h = cpal::default_host();
     let (device, config) = match src {
@@ -128,9 +145,13 @@ fn start_cpal(src: &Source, tx: Sender<Vec<f32>>) -> Result<Capture, String> {
         let channels = config.channels() as usize;
         let mut rs = Resampler::new(config.sample_rate() as usize);
         let failed = flag.clone();
-        let err = move |e| {
-            log::error!("capture error: {e}");
-            failed.store(true, Ordering::Release);
+        let err = move |e: cpal::Error| {
+            if stream_ended(e.kind()) {
+                log::error!("capture error: {e}");
+                failed.store(true, Ordering::Release);
+            } else {
+                log::warn!("capture continues: {e}");
+            }
         };
         let cfg = config.config();
         let stream = match config.sample_format() {
