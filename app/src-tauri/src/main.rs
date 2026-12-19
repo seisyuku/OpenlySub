@@ -1885,3 +1885,6 @@ mod tests {
         assert_eq!(defaults["translator_device"], "auto");
     }
 }
+
+#[cfg(test)]
+mod playback_contract;
