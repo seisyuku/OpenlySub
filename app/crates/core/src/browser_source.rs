@@ -17,9 +17,15 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// The connected browser sources. It outlives the server, so senders need not know whether one runs.
 #[derive(Default)]
 pub struct Hub {
-    clients: Mutex<Vec<TcpStream>>,
+    clients: Mutex<Subscribers>,
     /// The last settings sent, repeated to every new client so it can style itself at once.
     settings: Mutex<String>,
+}
+
+#[derive(Default)]
+struct Subscribers {
+    streams: Vec<TcpStream>,
+    session: Option<u64>,
 }
 
 fn frame(event: &str, json: &str) -> String {
@@ -31,7 +37,15 @@ impl Hub {
     /// `json` must be a single line, which is what serde_json writes.
     pub fn send(&self, event: &str, json: &str) {
         let msg = frame(event, json);
-        self.clients.lock().unwrap().retain_mut(|c| c.write_all(msg.as_bytes()).is_ok());
+        self.clients.lock().unwrap().streams.retain_mut(|c| c.write_all(msg.as_bytes()).is_ok());
+    }
+
+    /// Serialize the boundary with new handshakes. Never replay old captions.
+    pub fn reset_session(&self, id: u64) {
+        let mut clients = self.clients.lock().unwrap();
+        clients.session = Some(id);
+        let reset = frame("session-reset", &id.to_string());
+        clients.streams.retain_mut(|c| c.write_all(reset.as_bytes()).is_ok());
     }
 
     pub fn set_settings(&self, json: String) {
@@ -78,7 +92,7 @@ pub fn serve(port: u16, files: &'static [File], hub: Arc<Hub>) -> io::Result<Ser
         }
         // Close the port before the streams, so nothing can connect once they have ended.
         drop(listener);
-        hub.clients.lock().unwrap().clear();
+        hub.clients.lock().unwrap().streams.clear();
     });
     Ok(Server { addr, stop })
 }
@@ -114,7 +128,10 @@ fn handle(mut stream: TcpStream, port: u16, files: &[File], hub: &Hub) -> io::Re
         let mut clients = hub.clients.lock().unwrap();
         let hello = frame("settings", &hub.settings.lock().unwrap());
         stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n{hello}").as_bytes())?;
-        clients.push(stream);
+        if let Some(id) = clients.session {
+            stream.write_all(frame("session-reset", &id.to_string()).as_bytes())?;
+        }
+        clients.streams.push(stream);
         return Ok(());
     }
     match files.iter().find(|f| f.0 == path) {
@@ -159,6 +176,26 @@ mod tests {
             out.push_str(&String::from_utf8_lossy(&buf[..n]));
         }
         out
+    }
+
+    #[test]
+    fn reconnect_gets_current_generation_before_new_captions() {
+        let hub = Arc::new(Hub::default());
+        hub.set_settings("{}".into());
+        let server = serve(0, FILES, hub.clone()).unwrap();
+        let port = server.port();
+        let connect = || request(port, "/events", &format!("127.0.0.1:{port}"));
+        let mut first = connect();
+        read_until(&mut first, "data: {}");
+        hub.reset_session(41);
+        read_until(&mut first, "event: session-reset\ndata: 41");
+        drop(first);
+        hub.reset_session(42);
+        let mut second = connect();
+        let hello = read_until(&mut second, "event: session-reset\ndata: 42");
+        assert!(!hello.contains("data: 41"));
+        hub.send("caption", r#"{"session_id":42,"id":0}"#);
+        read_until(&mut second, "event: caption");
     }
 
     #[test]

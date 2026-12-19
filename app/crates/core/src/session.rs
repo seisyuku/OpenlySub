@@ -246,6 +246,7 @@ fn stable_head(prev: &str, now: &str, word_ends: &[(usize, usize)]) -> Option<(u
 }
 
 pub struct Session {
+    commit: Option<Commit>,
     pub cfg: SessionConfig,
     pub entries: Vec<Entry>,
     review_audio: Option<Vec<(usize, Range<usize>)>>,
@@ -281,9 +282,16 @@ pub struct Session {
     pub embed_s: f64,
 }
 
+type Commit = Box<dyn FnMut(&Entry, Option<Range<usize>>) + Send>;
+
 impl Session {
+    /// Publish an entry and its exact PCM range before notifying caption subscribers.
+    pub fn on_commit(&mut self, commit: impl FnMut(&Entry, Option<Range<usize>>) + Send + 'static) {
+        self.commit = Some(Box::new(commit));
+    }
+
     pub fn new(cfg: SessionConfig) -> Self {
-        Self { cfg, entries: vec![], review_audio: None, history: vec![], next_id: 0, draft_zh_hant: None, pos_ms: 0, early_commit: true, early_commits: 0, speaker_commit: false, speaker_commits: 0, committed: 0, prev: None, overlap: None, split_tail: None, embedder: None, segmenter: None, segment_s: 0.0, speakers: Clusterer::default(), embed_s: 0.0 }
+        Self { cfg, commit: None, entries: vec![], review_audio: None, history: vec![], next_id: 0, draft_zh_hant: None, pos_ms: 0, early_commit: true, early_commits: 0, speaker_commit: false, speaker_commits: 0, committed: 0, prev: None, overlap: None, split_tail: None, embedder: None, segmenter: None, segment_s: 0.0, speakers: Clusterer::default(), embed_s: 0.0 }
     }
 
     pub fn retain_review_audio(&mut self) {
@@ -713,13 +721,11 @@ impl Session {
                 }
             })?;
             cap.stage = Stage::Final;
-            emit(cap.clone());
             self.next_id += 1;
             self.draft_zh_hant = None;
-            if let Some(spans) = &mut self.review_audio {
-                if seg_start < seg_end {
-                    spans.push((self.entries.len(), audio.start + seg_start..audio.start + seg_end));
-                }
+            let range = (seg_start < seg_end).then(|| audio.start + seg_start..audio.start + seg_end);
+            if let (Some(spans), Some(span)) = (&mut self.review_audio, &range) {
+                spans.push((self.entries.len(), span.clone()));
             }
             let srt_audio_ms = if seg_start < seg_end {
                 let start = (audio.start + seg_start) * 1000 / RATE;
@@ -729,7 +735,11 @@ impl Session {
                 None
             };
             seg_start = seg_end;
-            self.entries.push(Entry { start_ms: from, end_ms: to, lang: cap.lang, source: cap.source.clone(), translation: cap.translation.clone(), srt_audio_ms, speaker });
+            self.entries.push(Entry { start_ms: from, end_ms: to, lang: cap.lang.clone(), source: cap.source.clone(), translation: cap.translation.clone(), srt_audio_ms, speaker });
+            if let Some(commit) = &mut self.commit {
+                commit(self.entries.last().unwrap(), range);
+            }
+            emit(cap.clone());
             self.history.push((cap.source, cap.translation));
             if self.history.len() > HISTORY {
                 self.history.remove(0);

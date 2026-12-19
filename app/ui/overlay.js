@@ -231,23 +231,50 @@ function merge(prev, next) {
   return keep ? { ...next, translation: prev.translation } : next;
 }
 
-listen("caption", (e) => {
-  lastUpdate = Date.now();
-  caps.set(e.payload.id, merge(caps.get(e.payload.id), e.payload));
-  draw();
-});
-listen("settings", (e) => apply(e.payload));
-// Hidden windows have their timers throttled, so drop captions as the overlay disappears
-// rather than when it is shown again (that could discard a caption emitted in between).
-listen("overlay-hidden", () => {
+let sessionId = 0;
+let lastRevision = 0;
+let lastFinal = -1;
+
+function clearCaptions() {
   caps.clear();
   lastUpdate = 0;
   follow = true;
   frozen = null;
   wheelTarget = null;
   draw();
+}
+
+function resetSession(id) {
+  if (id <= sessionId) return;
+  sessionId = id;
+  lastRevision = 0;
+  lastFinal = -1;
+  clearCaptions();
+}
+
+// A restarted local server can reuse session numbers. Drop the preceding connection's state.
+sse?.addEventListener("open", () => {
+  sessionId = -1;
+  resetSession(0);
 });
-// The settings window turns the preview on while its appearance page is open and translation is stopped.
+listen("session-reset", (e) => resetSession(e.payload));
+listen("caption", ({ payload: next }) => {
+  const id = next.session_id ?? 0;
+  if (id < sessionId) return;
+  resetSession(id);
+  if (next.revision != null && next.revision <= lastRevision) return;
+  if (next.id <= lastFinal) return;
+  if (next.stage === "final") lastFinal = next.id;
+  lastRevision = next.revision ?? lastRevision;
+  lastUpdate = Date.now();
+  caps.set(next.id, merge(caps.get(next.id), next));
+  draw();
+});
+listen("settings", (e) => apply(e.payload));
+listen("overlay-hidden", (e) => {
+  if (e.payload == null || e.payload === sessionId) clearCaptions();
+});
+
 listen("overlay-preview", (e) => {
   preview = !!e.payload;
   follow = true;
@@ -264,4 +291,4 @@ function showGrip() {
 }
 setInterval(draw, 500);
 // A browser source gets the settings as the first event of its stream instead.
-if (tauri) invoke("snapshot").then((s) => apply(s.settings));
+if (tauri) invoke("snapshot").then((s) => { resetSession(s.session_id); apply(s.settings); });

@@ -1,4 +1,4 @@
-// Characterization before lifecycle fixes. Keep original outcomes in the step 00 tag.
+// Regression cases from the step 00 characterization.
 // Node 24. Use the actual UI source and deterministic mocked Tauri/DOM.
 const fs=require('node:fs'), vm=require('node:vm'), assert=require('node:assert/strict');
 const src = name => fs.readFileSync(require('node:path').join(__dirname, '../../ui', name + '.js'), 'utf8');
@@ -7,28 +7,49 @@ const base=()=>({document:{getElementById:()=>lines,querySelectorAll:()=>[],quer
 const overlay=vm.createContext(base());
 const run=(ctx,s)=>vm.runInContext(s,ctx);
 run(overlay,src('overlay'));
-const send=(id,stage,translation)=>handlers.caption({payload:{id,stage,translation}});
-send(0,'final','OLD_0_LONG');send(1,'final','OLD_1');
-send(0,'streaming','NEW');
-let observed=run(overlay,'readable().map(x=>x.translation).join(",")');
-console.log('J1 restart without hidden/reset, new 0 streaming:',observed);
-assert.equal(observed,'OLD_0_LONG,OLD_1');
-send(0,'final','NEW');
-console.log('J2 new 0 final:',run(overlay,'readable().map(x=>x.translation).join(",")'));
-assert.equal(run(overlay,'readable().length'),2);
-handlers['overlay-hidden']({});
-assert.equal(run(overlay,'caps.size'),0);
-send(0,'final','NEW');send(0,'partial','LATE');
-assert.equal(run(overlay,'caps.get(0).translation'),'LATE');
-console.log('J3 injected late partial after final:',run(overlay,'caps.get(0).translation'));
+const send = (session_id, revision, id, stage, translation) =>
+  handlers.caption({payload:{session_id,revision,id,stage,translation}});
+const visible = () => run(overlay,'readable().map(x=>x.translation).join(",")');
+send(1,1,0,'final','OLD_0_LONG');
+send(1,2,1,'final','OLD_1');
+handlers['session-reset']({payload:2});
+send(2,1,0,'streaming','NEW');
+assert.equal(visible(),'NEW');
+send(2,2,0,'final','DONE');
+send(1,9,1,'final','STALE');
+handlers['overlay-hidden']({payload:1});
+handlers['session-reset']({payload:2});
+send(2,3,0,'partial','LATE');
+send(2,1,1,'partial','OUT_OF_ORDER');
+assert.equal(visible(),'DONE');
+send(3,1,0,'partial','NEXT');
+assert.equal(visible(),'NEXT');
+handlers['overlay-hidden']({payload:3});
+assert.equal(visible(),'');
+console.log('J1-J3 generation, terminal stage, revision and late hidden OK');
 async function main(){
  const waiting=[];
- const env=base();env.window.__TAURI__.core.invoke=(cmd)=>new Promise(r=>{if(cmd==='history')waiting.push(r)});
+ const env=base();env.window.__TAURI__.core.invoke=(cmd)=>new Promise(r=>{if(cmd==='history_snapshot' || cmd==='history_review_audio')waiting.push(r)});
  const app=vm.createContext(env);run(app,src('app'));
  const old=run(app,'loadHistory()'), fresh=run(app,'loadHistory()');
- waiting[1]([{source:'NEW'}]);await fresh;waiting[0]([{source:'OLD'}]);await old;
- console.log('J4 history response order 2 then 1:',run(app,'hist[0].source'));assert.equal(run(app,'hist[0].source'),'OLD');
-
+ waiting[1]({session_id:1,revision:2,entries:[{source:'NEW'}]});
+ await fresh;
+ waiting[0]({session_id:1,revision:1,entries:[{source:'OLD'}]});
+ await old;
+ assert.equal(run(app,'hist[0].source'),'NEW');
+ const pending=run(app,'loadHistory()');
+ handlers['session-reset']({payload:2});
+ waiting[2]({session_id:1,revision:5,entries:[{source:'STALE'}]});
+ await pending;
+ assert.equal(run(app,'hist.length'),0);
+ env.Audio=class {pause(){} play(){throw Error('stale audio') }};
+ run(app,'historyReview={session_id:2,playable:new Set([0])}');
+ const playing=run(app,'playReviewAudio(0,false)');
+ run(app,'stopReviewPlayback()');
+ waiting[3](new ArrayBuffer(100));
+ await playing;
+ assert.equal(run(app,'reviewPlayback'),null);
+ console.log('J4 history order, stale session and cancelled playback OK');
  const shell={innerHTML:''};
  env.document.documentElement={};env.document.querySelector=sel=>sel==='#app'?shell:sel==='#page'?{dataset:{},querySelectorAll:()=>[]}:null;
  env.I18N={en:{stop:"STOP",start:"START"}};

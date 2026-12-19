@@ -29,6 +29,9 @@ fn offline_playback() {
             recover_short_turns: recover, ..Default::default()
         });
         s.retain_review_audio();
+        let archive = Arc::new(Mutex::new(Archive::new(1, true)));
+        let writer = archive.clone();
+        s.on_commit(move |entry, span| writer.lock().unwrap().commit(1, entry, span));
         let data = std::fs::read(root.join(format!("{name}.pcm"))).unwrap();
         let mut pcm: Vec<_> = data.chunks_exact(2)
             .map(|x| i16::from_le_bytes([x[0], x[1]]) as f32 / 32768.).collect();
@@ -39,6 +42,7 @@ fn offline_playback() {
         let mut pos = 0;
         let mut seen = 0;
         for chunk in pcm.chunks(160) {
+            archive.lock().unwrap().recording.as_mut().unwrap().append(chunk);
             pos += chunk.len();
             gaps.push(chunk);
             ep.commit(s.committed());
@@ -49,6 +53,10 @@ fn offline_playback() {
                 let mut emit = |c: Caption| {
                     if c.stage == openlysub_core::session::Stage::Final {
                         assert!(c.speaker.is_none());
+                        let snapshot = archive.lock().unwrap().snapshot(true);
+                        assert_eq!(snapshot.revision, c.id as usize + 1);
+                        assert_eq!(snapshot.playable.last(), Some(&(c.id as usize)));
+                        assert_eq!(snapshot.entries.last().unwrap().translation, c.translation);
                         finals.push((c.id, pos, started.elapsed().as_millis()));
                     }
                 };
@@ -65,6 +73,8 @@ fn offline_playback() {
         let spans = s.take_review_audio();
         assert_eq!(spans.len(), finals.len());
         let srt = export::to_srt(&s.entries, true);
+        let archived = archive.lock().unwrap().snapshot(true);
+        assert_eq!(srt, export::to_srt(&archived.entries, true));
         assert_eq!(srt, export::reviewed_srt(&s.entries, &[], true).unwrap());
         // Output stays in the caller's private fixture directory.
         std::fs::write(root.join(format!("{name}.srt")), srt).unwrap();
@@ -115,4 +125,66 @@ fn producer_failure_and_panic_release_the_session() {
         assert!(control.finish(&task, true));
         assert!(control.reserve().unwrap().is_some());
     }
+}
+
+#[test]
+fn cancelled_batch_keeps_the_first_commit_and_rejects_stale_edits() {
+    let entry = Entry { start_ms: 0, end_ms: 40, source: "test".into(), translation: "測試".into(),
+        speaker: None, lang: "en".into(), srt_audio_ms: Some([0, 40]) };
+    let mut archive = Archive::new(7, true);
+    archive.recording.as_mut().unwrap().append(&[0.; 640]);
+    let mut state = Lifecycle::default();
+    let ticket = state.reserve().unwrap().unwrap();
+    assert!(state.ready(&ticket));
+    for _ in 0..2 {
+        if ticket.cancelled() { break; }
+        archive.commit(7, &entry, Some(0..640));
+        assert!(state.stop());
+    }
+    assert!(state.finish(&ticket, false));
+    archive.commit(6, &entry, None);
+    archive.review_revision = Some(1);
+    assert_eq!(archive.snapshot(true).playable, [0]);
+    assert!(archive.review(7, Some(0)).is_err());
+    assert!(archive.review(6, Some(1)).is_err());
+    let rows = archive.review(7, Some(1)).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(export::to_srt(rows, true), export::reviewed_srt(rows, &[], true).unwrap());
+    archive.recording = None;
+    assert_eq!(archive.snapshot(true).playable.len(), 0);
+    assert_eq!(archive.review(7, Some(1)).unwrap().len(), 1);
+    assert!(Archive::new(8, false).review(7, Some(1)).is_err());
+}
+
+#[test]
+fn caption_envelope_preserves_original_fields() {
+    let c = Caption { id: 2, stage: openlysub_core::session::Stage::Final, lang: "ja".into(),
+        source: "test".into(), translation: "測試".into(), speaker: None, color: None };
+    let event = CaptionEvent { session_id: 5, caption_id: c.id, revision: 7, caption: c };
+    let json = serde_json::to_value(event).unwrap();
+    assert_eq!(json["id"], json["caption_id"]);
+    assert_eq!(json["session_id"], 5);
+    assert_eq!(json["revision"], 7);
+    assert_eq!(json["stage"], "final");
+    assert_eq!(serde_json::from_value::<Caption>(json).unwrap().id, 2);
+}
+
+#[test]
+fn failed_replace_cleans_pending_file_and_preserves_destination() {
+    let dir = std::env::temp_dir().join(format!("openlysub-export-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("output.srt");
+    write_export(&path, "old").unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _locked = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        assert!(write_export(&path, "partial").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    }
+    write_export(&path, "complete").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "complete");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }

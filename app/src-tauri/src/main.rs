@@ -282,9 +282,7 @@ struct App {
     settings: Arc<Mutex<Settings>>,
     engines: Arc<Mutex<Option<Engines>>>,
     running: Mutex<Lifecycle>,
-    history: Arc<Mutex<Vec<Entry>>>,
-    history_review: Mutex<Option<HistoryReview>>,
-    history_audio: Arc<Mutex<HistoryAudio>>,
+    history: Arc<Mutex<Archive>>,
     review_audio_next: AtomicBool,
     /// Transient: the overlay starts hidden and is not persisted across launches.
     overlay_visible: AtomicBool,
@@ -393,6 +391,7 @@ struct Snapshot {
     downloaded: Vec<String>,
     running: bool,
     phase: Phase,
+    session_id: u64,
     review_audio_next: bool,
     overlay_visible: bool,
     models_dir: PathBuf,
@@ -418,6 +417,7 @@ fn snapshot(app: AppHandle, st: State<App>) -> Result<Snapshot, String> {
     Ok(Snapshot {
         running: matches!(phase, Phase::Starting | Phase::Running | Phase::Stopping),
         phase,
+        session_id: st.session_seq.load(Ordering::SeqCst),
         review_audio_next: st.review_audio_next.load(Ordering::Relaxed),
         overlay_visible: st.overlay_visible.load(Ordering::Relaxed),
         terms_accepted: terms_accepted(&app),
@@ -758,20 +758,16 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings) -> Result<(), Stri
     let mut control = st.running.lock().unwrap();
     if !control.ready(ticket) { return Ok(()); }
     let retain_audio = st.review_audio_next.swap(false, Ordering::SeqCst);
-    let session_id = {
-        let mut history = st.history.lock().unwrap();
-        let id = ticket.id;
-        st.session_seq.store(id, Ordering::SeqCst);
-        history.clear();
-        *st.history_audio.lock().unwrap() = HistoryAudio { session_id: id, recording: retain_audio.then(ReviewRecording::default) };
-        *st.history_review.lock().unwrap() = None;
-        id
-    };
+    let session_id = ticket.id;
+    st.session_seq.store(session_id, Ordering::SeqCst);
+    *st.history.lock().unwrap() = Archive::new(session_id, retain_audio);
     drop(control);
     st.overlay_hide_pending.store(false, Ordering::SeqCst);
+    let _ = app.emit("session-reset", session_id);
+    st.source_hub.reset_session(session_id);
     set_overlay_visible(app, true);
     let _ = app.emit("running", true);
-    let capture_review = retain_audio.then(|| st.history_audio.clone());
+    let capture_review = retain_audio.then(|| st.history.clone());
     let producer = move || -> Result<(), String> {
         let _capture = cap;
         let mut ep = Endpointer::new(endpoint);
@@ -814,25 +810,27 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings) -> Result<(), Stri
     // The lifecycle reservation excludes deletion and benchmarking until both workers finish.
     let mut engines = st.engines.lock().unwrap().take().ok_or("models not loaded")?;
     let history = st.history.clone();
-    let history_audio = st.history_audio.clone();
-    let session_seq = st.session_seq.clone();
+
     let live_settings = st.settings.clone();
     let emit_app = app.clone();
     let source_hub = st.source_hub.clone();
     let consumer = || {
         let mut session = Session::new(s.session.clone());
-        if retain_audio {
-            session.retain_review_audio();
-        }
+        session.on_commit(move |entry, span| {
+            history.lock().unwrap().commit(session_id, entry, span);
+        });
         #[cfg(feature = "diarize")]
         if s.diarize {
             load_speaker_models(&emit_app, &s, &mut session);
         }
         let mut seen = 0;
 
-        let mut emit = |c: Caption| {
-            let _ = emit_app.emit("caption", &c);
-            source_hub.send("caption", &serde_json::to_string(&c).unwrap());
+        let mut revision = 0u64;
+        let mut emit = |caption: Caption| {
+            revision += 1;
+            let event = CaptionEvent { session_id, caption_id: caption.id, revision, caption };
+            let _ = emit_app.emit("caption", &event);
+            source_hub.send("caption", &serde_json::to_string(&event).unwrap());
         };
         loop {
             if ticket.cancelled() {
@@ -869,17 +867,6 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings) -> Result<(), Stri
                     }
                 }
                 committed.store(session.committed(), Ordering::SeqCst);
-            }
-            let mut history = history.lock().unwrap();
-            if session_seq.load(Ordering::SeqCst) == session_id {
-                *history = session.entries.clone();
-                if retain_audio {
-                    let clips = session.take_review_audio();
-                    let mut history_audio = history_audio.lock().unwrap();
-                    if let Some(recording) = &mut history_audio.recording {
-                        recording.add_spans(clips);
-                    }
-                }
             }
         }
     };
@@ -1056,7 +1043,7 @@ fn apply_overlay_visible(app: &AppHandle, show: bool) {
     if !show {
         // A hidden webview has its timers throttled, so clear captions as it disappears
         // rather than on the next show (which could discard a caption emitted in between).
-        let _ = app.emit_to("overlay", "overlay-hidden", ());
+        let _ = app.emit_to("overlay", "overlay-hidden", st.session_seq.load(Ordering::SeqCst));
     }
     let _ = app.emit("overlay-visible", show);
 }
@@ -1072,96 +1059,131 @@ fn sync_overlay_check(app: &AppHandle) {
     }
 }
 
-#[tauri::command]
-fn history(st: State<App>) -> Vec<Entry> {
-    st.history.lock().unwrap().clone()
+#[derive(Clone, Serialize)]
+struct CaptionEvent {
+    session_id: u64,
+    caption_id: u64,
+    revision: u64,
+    #[serde(flatten)]
+    caption: Caption,
 }
 
-#[derive(Clone, Serialize)]
-struct HistoryReview {
+#[derive(Default)]
+struct Archive {
     session_id: u64,
+    entries: Vec<Entry>,
+    recording: Option<ReviewRecording>,
+    review_revision: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct HistorySnapshot {
+    session_id: u64,
+    revision: usize,
     entries: Vec<Entry>,
     playable: Vec<usize>,
 }
 
-#[derive(Default)]
-struct HistoryAudio {
-    session_id: u64,
-    recording: Option<ReviewRecording>,
+impl Archive {
+    fn new(session_id: u64, retain: bool) -> Self {
+        Self { session_id, recording: retain.then(ReviewRecording::default), ..Self::default() }
+    }
+
+    fn commit(&mut self, id: u64, entry: &Entry, span: Option<std::ops::Range<usize>>) {
+        if id != self.session_id { return; }
+        if let (Some(recording), Some(range)) = (&mut self.recording, span) {
+            recording.add_spans([(self.entries.len(), range)]);
+        }
+        self.entries.push(entry.clone());
+    }
+
+    // The log is append-only within a generation. Its length is its revision.
+    fn snapshot(&self, review: bool) -> HistorySnapshot {
+        let playable = if review { self.recording.as_ref().map(ReviewRecording::playable) } else { None };
+        HistorySnapshot {
+            session_id: self.session_id, revision: self.entries.len(),
+            entries: self.entries.clone(), playable: playable.unwrap_or_default(),
+        }
+    }
+
+    fn check(&self, id: u64, revision: Option<usize>) -> Result<(), String> {
+        if self.session_id != id || revision.is_some_and(|v| v != self.entries.len()) {
+            return Err("E_REVIEW_STALE".into());
+        }
+        Ok(())
+    }
+
+    fn review(&self, id: u64, revision: Option<usize>) -> Result<&[Entry], String> {
+        self.check(id, revision)?;
+        if self.review_revision != Some(self.entries.len()) {
+            return Err("E_REVIEW_STALE".into());
+        }
+        Ok(&self.entries)
+    }
+}
+
+#[tauri::command]
+fn history(st: State<App>) -> Vec<Entry> {
+    st.history.lock().unwrap().entries.clone()
+}
+
+#[tauri::command]
+fn history_snapshot(st: State<App>) -> HistorySnapshot {
+    st.history.lock().unwrap().snapshot(false)
 }
 
 #[tauri::command]
 fn set_review_audio_next(st: State<App>, enabled: bool) -> Result<(), String> {
     let running = st.running.lock().unwrap();
-    if running.active() {
-        return Err("E_REVIEW_RUNNING".into());
-    }
+    if running.active() { return Err("E_REVIEW_RUNNING".into()); }
     st.review_audio_next.store(enabled, Ordering::SeqCst);
     Ok(())
 }
 
 #[tauri::command]
-fn begin_history_review(st: State<App>) -> Result<HistoryReview, String> {
+fn begin_history_review(st: State<App>) -> Result<HistorySnapshot, String> {
     let running = st.running.lock().unwrap();
-    if running.active() {
-        return Err("E_REVIEW_RUNNING".into());
-    }
-    let history = st.history.lock().unwrap();
-    let entries = history.clone();
-    if entries.is_empty() {
-        return Err("E_REVIEW_EMPTY".into());
-    }
-    let session_id = st.session_seq.load(Ordering::SeqCst);
-    let audio = st.history_audio.lock().unwrap();
-    let playable = audio.recording.as_ref().map(ReviewRecording::playable).unwrap_or_default();
-    let snapshot = HistoryReview { session_id, entries, playable };
-    *st.history_review.lock().unwrap() = Some(snapshot.clone());
-    Ok(snapshot)
+    if running.active() { return Err("E_REVIEW_RUNNING".into()); }
+    let mut history = st.history.lock().unwrap();
+    if history.entries.is_empty() { return Err("E_REVIEW_EMPTY".into()); }
+    history.review_revision = Some(history.entries.len());
+    Ok(history.snapshot(true))
 }
 
 #[tauri::command]
 fn history_review_audio(
     st: State<App>, session_id: u64, index: usize, with_context: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
-    let wav = {
-        let audio = st.history_audio.lock().unwrap();
-        if audio.session_id != session_id {
-            return Err("E_REVIEW_STALE".into());
-        }
-        let recording = audio.recording.as_ref().ok_or("E_REVIEW_AUDIO_MISSING")?;
-        let wav = if with_context.unwrap_or_default() {
-            recording.wav_with_context(index)
-        } else {
-            recording.wav(index)
-        };
-        wav.ok_or("E_REVIEW_AUDIO_MISSING")?
+    let history = st.history.lock().unwrap();
+    history.review(session_id, None)?;
+    let recording = history.recording.as_ref().ok_or("E_REVIEW_AUDIO_MISSING")?;
+    let wav = if with_context.unwrap_or_default() {
+        recording.wav_with_context(index)
+    } else {
+        recording.wav(index)
     };
-    Ok(tauri::ipc::Response::new(wav))
+    Ok(tauri::ipc::Response::new(wav.ok_or("E_REVIEW_AUDIO_MISSING")?))
 }
 
 #[tauri::command]
 fn clear_history_review_audio(st: State<App>, session_id: u64) -> Result<(), String> {
-    let mut audio = st.history_audio.lock().unwrap();
-    if audio.session_id != session_id {
-        return Err("E_REVIEW_STALE".into());
-    }
-    audio.recording = None;
+    let mut history = st.history.lock().unwrap();
+    history.review(session_id, None)?;
+    history.recording = None;
     Ok(())
 }
 
 #[tauri::command]
 fn export_history_review(
-    st: State<App>, path: PathBuf, session_id: u64, edits: Vec<export::ReviewEdit>, with_source: bool,
+    st: State<App>, path: PathBuf, session_id: u64, revision: Option<usize>,
+    edits: Vec<export::ReviewEdit>, with_source: bool,
 ) -> Result<(), String> {
-    let body = {
-        let review = st.history_review.lock().unwrap();
-        let snapshot = review.as_ref().filter(|review| review.session_id == session_id).ok_or("E_REVIEW_STALE")?;
-        export::reviewed_srt(&snapshot.entries, &edits, with_source)?
-    };
-    write_review_srt(&path, &body).map_err(|error| error.to_string())
+    let entries = st.history.lock().unwrap().review(session_id, revision)?.to_vec();
+    let body = export::reviewed_srt(&entries, &edits, with_source)?;
+    write_export(&path, &body).map_err(|error| error.to_string())
 }
 
-fn write_review_srt(path: &std::path::Path, body: &str) -> std::io::Result<()> {
+fn write_export(path: &std::path::Path, body: &str) -> std::io::Result<()> {
     use std::io::Write;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1181,13 +1203,17 @@ fn write_review_srt(path: &std::path::Path, body: &str) -> std::io::Result<()> {
 }
 
 #[tauri::command]
-fn export_history(st: State<App>, path: PathBuf, format: String, with_source: bool) -> Result<(), String> {
-    let h = st.history.lock().unwrap();
+fn export_history(st: State<App>, path: PathBuf, format: String, with_source: bool, session_id: Option<u64>) -> Result<(), String> {
+    let h = {
+        let history = st.history.lock().unwrap();
+        if let Some(id) = session_id { history.check(id, None)?; }
+        history.entries.clone()
+    };
     let body = match format.as_str() {
         "srt" => export::to_srt(&h, with_source),
         _ => export::to_txt(&h),
     };
-    std::fs::write(path, body).map_err(|e| e.to_string())
+    write_export(&path, &body).map_err(|e| e.to_string())
 }
 
 /// Upstream OverlaySubs terms, inherited verbatim by OpenlySub.
@@ -1577,7 +1603,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            snapshot, save_settings, detect, download, delete_model, benchmark, start, stop, history, export_history, begin_history_review, export_history_review, set_review_audio_next, history_review_audio, clear_history_review_audio, terms_text, accept_terms, set_click_through, reset_overlay_position, open_url, show_overlay, set_overlay_preview, check_update, download_update, install_update, startup_error, audio_apps, ui_error, read_log, save_log
+            snapshot, save_settings, detect, download, delete_model, benchmark, start, stop, history, history_snapshot, export_history, begin_history_review, export_history_review, set_review_audio_next, history_review_audio, clear_history_review_audio, terms_text, accept_terms, set_click_through, reset_overlay_position, open_url, show_overlay, set_overlay_preview, check_update, download_update, install_update, startup_error, audio_apps, ui_error, read_log, save_log
         ])
         .build(tauri::generate_context!())
         .expect("error while building openlysub")

@@ -10,6 +10,8 @@ const { save: saveDialog, open: openDialog } = window.__TAURI__.dialog;
 
 let snap, page, progress = {}, benchMsg = "", hist = [], termsLang, agreed = false;
 let historyReview = null;
+let historySession = 0, historyRevision = 0;
+let refreshId = 0;
 let reviewPlayback = null;
 let updateInfo = null, updateChecked = false;
 /** "" until the installer download starts, then "downloading", and "ready" or "failed". */
@@ -52,7 +54,11 @@ async function refresh() {
   // A live appearance drag may not have reached settings.json yet; save it first so the snapshot
   // below does not revert the controls (for example when a hotkey starts translation mid-drag).
   await settleAppearance();
-  snap = await invoke("snapshot");
+  const id = ++refreshId;
+  const next = await invoke("snapshot");
+  if (id !== refreshId || next.session_id < historySession) return;
+  snap = next;
+  resetHistory(snap.session_id);
   snap.settings.overlay = overlayConfig(snap.settings.overlay);
   if (!snap.settings.ui_lang) {
     snap.settings.ui_lang = detectUiLang(navigator.languages);
@@ -63,6 +69,7 @@ async function refresh() {
   // Listed only while the app source is chosen: on macOS the list asks for the Screen Recording permission.
   if (snap.settings.source.kind === "app") apps = await invoke("audio_apps").catch((e) => (toast(errText(e), "error"), []));
   // Also after a settings save, so turning automatic download on fetches a pending update right away.
+  if (id !== refreshId) return;
   if (snap.terms_accepted) checkUpdate().then(downloadUpdate);
   render();
 }
@@ -563,8 +570,23 @@ function drawHistory() {
     el.innerHTML = rows.length ? rows.map((e) => `<div><div class="src">${esc(e.source)}</div>${esc(e.translation)}</div>`).join("") : `<p class="muted">${t("no_history")}</p>`;
   }
 }
+function resetHistory(id) {
+  if (id <= historySession) return;
+  stopReviewPlayback();
+  historyReview = null;
+  historySession = id;
+  historyRevision = 0;
+  hist = [];
+  if (snap) drawHistory();
+}
+
 async function loadHistory() {
-  hist = await invoke("history");
+  const result = await invoke("history_snapshot");
+  if (result.session_id < historySession) return;
+  resetHistory(result.session_id);
+  if (result.revision < historyRevision) return;
+  historyRevision = result.revision;
+  hist = result.entries;
   drawHistory();
 }
 
@@ -674,7 +696,7 @@ async function act(name, id, el) {
   if (name === "nav") { if (id !== "history") stopReviewPlayback(); page = id; return render(); }
   if (name === "review-open") {
     const review = await invoke("begin_history_review");
-    if (snap.running) return;
+    if (snap.running || review.session_id !== historySession || review.revision < historyRevision) return;
     historyReview = { ...review, playable: new Set(review.playable), edits: new Map() };
     return;
   }
@@ -701,7 +723,7 @@ async function act(name, id, el) {
     const path = await saveDialog({ defaultPath: "openlysub-reviewed.srt", filters: [{ name: "SRT", extensions: ["srt"] }] });
     if (path) {
       await invoke("export_history_review", {
-        path, sessionId: review.session_id, edits: [...review.edits.values()], withSource: name === "review-export-both",
+        path, sessionId: review.session_id, revision: review.revision, edits: [...review.edits.values()], withSource: name === "review-export-both",
       });
       toast(t("exported"));
       toast(t("output_note"), "warn");
@@ -760,9 +782,10 @@ async function act(name, id, el) {
     if (d) { snap.settings.models_dir = d; await invoke("save_settings", { settings: snap.settings }); toast(t("saved")); }
   }
   if (name === "export-txt" || name === "export-srt") {
+    const sessionId = historySession;
     const format = name.slice(7);
     const path = await saveDialog({ defaultPath: `openlysub.${format}`, filters: [{ name: format, extensions: [format] }] });
-    if (path) { await invoke("export_history", { path, format, withSource: snap.settings.overlay.showSource }); toast(t("exported")); toast(t("output_note"), "warn"); }
+    if (path) { await invoke("export_history", { path, format, sessionId, withSource: snap.settings.overlay.showSource }); toast(t("exported")); toast(t("output_note"), "warn"); }
   }
   if (name === "log-copy") {
     await navigator.clipboard.writeText(await invoke("read_log"));
@@ -846,13 +869,8 @@ listen("update-download", (e) => {
   $("[data-upct]").textContent = `${Math.floor((100 * e.payload.done) / e.payload.total)}%`;
 });
 listen("session-phase", () => refresh());
-listen("running", (e) => {
-  if (e.payload) {
-    stopReviewPlayback();
-    historyReview = null;
-  }
-  return refresh().then(loadHistory);
-});
+listen("session-reset", (e) => resetHistory(e.payload));
+listen("running", () => refresh().then(loadHistory));
 listen("overlay-visible", (e) => {
   if (!snap) return;
   snap.overlay_visible = e.payload;
