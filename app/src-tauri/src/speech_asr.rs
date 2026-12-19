@@ -32,8 +32,12 @@ impl Speech {
         if self.worker.is_none() {
             let app = std::env::current_exe().map_err(|e| e.to_string())?;
             let runtime = app.with_file_name("speech-runtime").join(format!("speech{}", std::env::consts::EXE_SUFFIX));
-            let device = if self.gpu { "gpu" } else { "cpu" };
-            self.worker = Some(Worker::start(&runtime, &self.model, device, self.threads)?);
+            let device = if self.gpu {
+                gpu_device(&runtime).unwrap_or_else(|| "gpu".into())
+            } else {
+                "cpu".into()
+            };
+            self.worker = Some(Worker::start(&runtime, &self.model, &device, self.threads)?);
         }
         Ok(self.worker.as_mut().unwrap())
     }
@@ -94,6 +98,35 @@ fn token_times(text: &str, tokens: &Value, samples: usize) -> (WordTimes, WordTi
     if offset == text.len() { (starts, ends) } else { (vec![], vec![]) }
 }
 
+fn runtime_command(runtime: &Path) -> Command {
+    let mut command = Command::new(runtime);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
+// Use speech.cpp's own device names. Its Vulkan enumeration can differ from Whisper's.
+fn preferred_gpu(devices: &Value) -> Option<&Value> {
+    devices["devices"].as_array()?.iter()
+        .filter(|d| d["kind"] == "gpu" && d["name"].as_str().is_some_and(|name| !name.is_empty()))
+        .max_by_key(|d| d["memory_total"].as_u64().unwrap_or(0))
+}
+
+fn gpu_device(runtime: &Path) -> Option<String> {
+    let output = runtime_command(runtime).args(["devices", "--json"]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let devices: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let device = preferred_gpu(&devices)?;
+    let name = device["name"].as_str()?;
+    log::info!("Haas-ja device {name}: {}", device["description"]);
+    Some(name.to_owned())
+}
+
 struct Worker {
     child: Child,
     input: Sender<(Vec<u8>, Value)>,
@@ -102,15 +135,10 @@ struct Worker {
 
 impl Worker {
     fn start(runtime: &Path, model: &Path, device: &str, threads: usize) -> Result<Self, String> {
-        let mut command = Command::new(runtime);
+        let mut command = runtime_command(runtime);
         command.arg("worker").arg(model)
             .args(["--device", device, "--threads", &threads.min(8).to_string(), "--no-warmup"])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
         let mut child = command.spawn().map_err(|e| format!("Cannot launch speech.cpp at {}: {e}", runtime.display()))?;
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -192,6 +220,19 @@ fn protocol_error(message: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn haas_prefers_discrete_gpu_even_when_integrated_memory_is_larger() {
+        let devices = json!({"devices": [
+            {"kind":"igpu","name":"Vulkan0","memory_total":17000},
+            {"kind":"gpu","name":"Vulkan1","memory_total":12000},
+            {"kind":"gpu","name":"Vulkan2","memory_total":8000},
+            {"kind":"cpu","name":"CPU","memory_total":32000}
+        ]});
+        assert_eq!(preferred_gpu(&devices).unwrap()["name"], "Vulkan1");
+        assert!(preferred_gpu(&json!({"devices":[{"kind":"igpu","name":"Vulkan0"}]})).is_none());
+        assert!(preferred_gpu(&json!({"devices":[{"kind":"gpu"}]})).is_none());
+    }
 
     #[test]
     fn native_timestamps_use_utf8_offsets_only_for_matching_tokens() {
