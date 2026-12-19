@@ -1,5 +1,10 @@
 # OpenlySub
 
+> [!TIP]
+> **[Windows 使用指南與常見問題](docs/FAQ.md)**
+>
+> 第一次使用？從[下載與啟動](docs/FAQ.md#下載與啟動)開始。遇到問題可直接查看[沒有字幕](docs/FAQ.md#檢查音訊來源)、[字幕延遲](docs/FAQ.md#改善處理速度)或[斷句調整](docs/FAQ.md#調整語音斷句)。
+
 OpenlySub 源自 OverlaySubs v0.9.0（`0e4a35931e53635e0ed9280f34bec75779d3cb81`），是一個開放原始碼的即時字幕專案。音訊擷取、辨識和翻譯都在本機執行。Windows 支援 WASAPI 系統音訊、麥克風及相容系統上的指定程式擷取。繁中草稿會續接既有字幕，定稿完成後一次替換。
 
 目前提供 Windows x64 的來源建置流程。`app/` 是 Rust／Tauri 應用程式，`build/windows-mvp.ps1` 建立可解壓直接執行的 ZIP。本倉庫保留 OverlaySubs 的 Git 歷史及授權，`app/` 已納入上游 `main` 至 `d1d09dadbcaa1baae65d6a0af94eae42e1a6d6ff` 的更新。[上游提交比較](https://github.com/sp-yduck/overlaysubs/compare/0e4a35931e53635e0ed9280f34bec75779d3cb81...d1d09dadbcaa1baae65d6a0af94eae42e1a6d6ff)
