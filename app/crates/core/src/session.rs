@@ -245,6 +245,37 @@ fn stable_head(prev: &str, now: &str, word_ends: &[(usize, usize)]) -> Option<(u
     })
 }
 
+#[derive(Default)]
+struct Utterance {
+    prev: Option<String>,
+    // Early commits leave context in the current PCM window.
+    overlap: Option<String>,
+    draft: CaptionDraft,
+}
+
+#[derive(Default)]
+struct CaptionDraft {
+    zh_hant: Option<String>,
+}
+
+impl CaptionDraft {
+    fn accept(&mut self, traditional: bool, text: &str) -> bool {
+        if traditional && self.zh_hant.as_ref().is_some_and(|old| !text.starts_with(old)) {
+            return false;
+        }
+        self.zh_hant = traditional.then(|| text.to_owned());
+        true
+    }
+}
+
+#[derive(Default)]
+struct CommitCursor {
+    // Absolute sample boundary, independent of the current utterance.
+    committed: usize,
+    // Only a successful forced split can carry timed text to the next window.
+    split_tail: Option<(usize, String)>,
+}
+
 pub struct Session {
     commit: Option<Commit>,
     pub cfg: SessionConfig,
@@ -252,8 +283,8 @@ pub struct Session {
     review_audio: Option<Vec<(usize, Range<usize>)>>,
     history: Vec<(String, String)>,
     next_id: u64,
-    /// Last visible Traditional Chinese draft for next_id.
-    draft_zh_hant: Option<String>,
+    utterance: Utterance,
+    cursor: CommitCursor,
     pos_ms: u64,
     /// Commit sentences before the endpointer's final (see `handle`). On by default.
     pub early_commit: bool,
@@ -263,14 +294,6 @@ pub struct Session {
     pub speaker_commit: bool,
     /// How many times that happened.
     pub speaker_commits: usize,
-    /// Stream position (samples) before which the audio is committed and no longer transcribed.
-    committed: usize,
-    /// The previous partial's text.
-    prev: Option<String>,
-    /// Committed words still in the audio after the cut.
-    overlap: Option<String>,
-    /// Timestamped tail from a forced VAD split, available while reading its carried audio.
-    split_tail: Option<(usize, String)>,
     /// Tells speakers apart when set.
     pub embedder: Option<Box<dyn Embedder>>,
     /// Finds changes of speaker inside a draft (with `speaker_commit` and an embedder).
@@ -291,7 +314,7 @@ impl Session {
     }
 
     pub fn new(cfg: SessionConfig) -> Self {
-        Self { cfg, commit: None, entries: vec![], review_audio: None, history: vec![], next_id: 0, draft_zh_hant: None, pos_ms: 0, early_commit: true, early_commits: 0, speaker_commit: false, speaker_commits: 0, committed: 0, prev: None, overlap: None, split_tail: None, embedder: None, segmenter: None, segment_s: 0.0, speakers: Clusterer::default(), embed_s: 0.0 }
+        Self { cfg, commit: None, entries: vec![], review_audio: None, history: vec![], next_id: 0, utterance: Utterance::default(), cursor: CommitCursor::default(), pos_ms: 0, early_commit: true, early_commits: 0, speaker_commit: false, speaker_commits: 0, embedder: None, segmenter: None, segment_s: 0.0, speakers: Clusterer::default(), embed_s: 0.0 }
     }
 
     pub fn retain_review_audio(&mut self) {
@@ -337,7 +360,7 @@ impl Session {
     /// recovered phrase is translated in order and can provide context to that utterance.
     pub fn recover_gap(&mut self, gap: &Gap, asr: &mut dyn Asr, mt: &mut dyn Translator, emit: &mut dyn FnMut(Caption)) -> Result<(), String> {
         if !self.cfg.recover_short_turns || self.cfg.source_lang.as_deref() != Some("ja")
-            || self.prev.is_some() || self.draft_zh_hant.is_some()
+            || self.utterance.prev.is_some() || self.utterance.draft.zh_hant.is_some()
         {
             return Ok(());
         }
@@ -418,21 +441,37 @@ impl Session {
     /// lost or garbled the words around the cut, so the cut is a second early and the committed words heard
     /// again are removed from later transcripts by matching the text.
     pub fn handle(&mut self, ev: Event, asr: &mut dyn Asr, mt: &mut dyn Translator, emit: &mut dyn FnMut(Caption)) -> Result<(), String> {
+        // All terminal paths (including filtered, consumed and failed ones) retire
+        // the draft. History and the committed sample boundary belong to the session.
+        let terminal = ev.is_final();
+        let split = matches!(ev, Event::Split { .. });
+        let result = self.process_event(ev, asr, mt, emit);
+        if terminal {
+            self.utterance = Utterance::default();
+            if !split || result.is_err() {
+                self.cursor.split_tail = None;
+            }
+        }
+        result
+    }
+
+    fn process_event(&mut self, ev: Event, asr: &mut dyn Asr, mt: &mut dyn Translator, emit: &mut dyn FnMut(Caption)) -> Result<(), String> {
+        let carried = if ev.is_final() { self.cursor.split_tail.take() } else { None };
         let (mut pcm, mut start, fin, split_overlap) = match ev {
             Event::Partial { pcm, start } => (pcm, start, false, 0),
             Event::Final { pcm, start } => (pcm, start, true, 0),
             Event::Split { pcm, start, overlap } => (pcm, start, true, overlap),
         };
-        if start < self.committed {
-            let skip = self.committed - start;
+        if start < self.cursor.committed {
+            let skip = self.cursor.committed - start;
             if skip >= pcm.len() {
                 return Ok(());
             }
             pcm.drain(..skip);
-            start = self.committed;
+            start = self.cursor.committed;
         }
         let t = asr.transcribe(&pcm, self.cfg.source_lang.as_deref(), &self.asr_prompt())?;
-        let repeated = self.split_tail.as_ref().map_or(0, |(end, tail)| {
+        let repeated = carried.as_ref().or(self.cursor.split_tail.as_ref()).map_or(0, |(end, tail)| {
             let carried = end.saturating_sub(start);
             if carried > 0 && t.text.starts_with(tail)
                 && t.word_ends.iter().any(|&(o, at)| o == tail.len() && at <= carried)
@@ -442,18 +481,15 @@ impl Session {
                 0
             }
         });
-        if fin {
-            self.split_tail = None;
-        }
         if is_hallucination(&t.text) {
             return Ok(());
         }
         let (mut text, mut word_ends, mut word_starts) = (t.text, t.word_ends, t.word_starts);
         // Audio before this belongs to words already emitted in a prior caption.
         let mut skip = 0;
-        if repeated > 0 || self.overlap.is_some() {
+        if repeated > 0 || self.utterance.overlap.is_some() {
             let remaining = &text[repeated..];
-            let cut_overlap = self.overlap.as_ref().map_or(0, |ov| strip_overlap(ov, remaining));
+            let cut_overlap = self.utterance.overlap.as_ref().map_or(0, |ov| strip_overlap(ov, remaining));
             let rest = remaining[cut_overlap..].trim_start().to_string();
             let cut = text.len() - rest.len();
             skip = word_ends.iter().filter(|&&(o, _)| o <= cut && cut > 0).map(|&(_, t)| t).max().unwrap_or(0);
@@ -468,9 +504,6 @@ impl Session {
                 true
             });
             text = rest;
-        }
-        if fin {
-            (self.overlap, self.prev) = (None, None);
         }
         if !has_words(&text) {
             return Ok(());
@@ -507,12 +540,12 @@ impl Session {
             } else { None };
             let audio = Audio { start, pcm: &pcm, skip, word_ends: &word_ends };
             self.finalize(text, t.lang, start_ms, self.pos_ms, audio, mt, emit)?;
-            self.split_tail = split_tail;
+            self.cursor.split_tail = split_tail;
             return Ok(());
         }
         // Where the draft's own audio starts in `pcm`.
         let mut draft_from = skip;
-        let prev = self.prev.take().filter(|_| self.early_commit);
+        let prev = self.utterance.prev.take().filter(|_| self.early_commit);
         let stable = prev.and_then(|prev| stable_head(&prev, &text, &word_ends)).filter(|&(_, end)| end > 0 && end <= pcm.len());
         // Keep an early sentence commit unless a confirmed change would put some of
         // that sentence's words on the next speaker's row. A change at the sentence
@@ -529,11 +562,11 @@ impl Session {
             if cut > 0 {
                 // The committed words after the cut are heard again.
                 let from = word_ends.iter().rfind(|&&(o, t)| t <= cut && o <= b).map_or(0, |&(o, _)| o);
-                self.overlap = Some(text[from..b].trim().to_string());
-                self.committed = start + cut;
+                self.utterance.overlap = Some(text[from..b].trim().to_string());
+                self.cursor.committed = start + cut;
             } else {
                 // Within a second of the last cut: keep the audio; all of it is heard again.
-                self.overlap = Some(match self.overlap.take() {
+                self.utterance.overlap = Some(match self.utterance.overlap.take() {
                     Some(o) => format!("{o} {head}"),
                     None => head,
                 });
@@ -542,7 +575,7 @@ impl Session {
             draft_from = end;
             text = tail;
         }
-        self.prev = Some(text.clone());
+        self.utterance.prev = Some(text.clone());
         // Not final yet: show a draft translation under the same id. The source is sent together with it,
         // because a caption without a translation would blank the previous draft in the overlay.
         // A draft of an unfinished fragment can come back empty or as just "…"; showing it would replace a readable one.
@@ -552,10 +585,9 @@ impl Session {
         let translation = self.translate(&text, &t.lang, mt, &mut |_| {})?;
         if has_words(&translation) {
             let zh_hant = self.target_lang(&t.lang) == "zh-hant";
-            if zh_hant && self.draft_zh_hant.as_ref().is_some_and(|draft| !translation.starts_with(draft)) {
+            if !self.utterance.draft.accept(zh_hant, &translation) {
                 return Ok(());
             }
-            self.draft_zh_hant = zh_hant.then(|| translation.clone());
             let speaker = self.draft_speaker(&pcm[draft_from.min(pcm.len())..]);
             let color = speaker.and_then(|s| self.speakers.color(s));
             emit(Caption { id: self.next_id, stage: Stage::Partial, lang: t.lang, source: text, translation, speaker, color });
@@ -658,7 +690,7 @@ impl Session {
 
     /// Stream position (samples) up to which audio is committed; the endpointer can drop it.
     pub fn committed(&self) -> usize {
-        self.committed
+        self.cursor.committed
     }
 
     fn target_lang(&self, lang: &str) -> &str {
@@ -712,7 +744,7 @@ impl Session {
             let to = start_ms + span * done as u64 / total as u64;
             let color = speaker.and_then(|s| self.speakers.color(s));
             let mut cap = Caption { id: self.next_id, stage: Stage::Streaming, lang: lang.clone(), source, translation: String::new(), speaker, color };
-            let hold_draft = self.draft_zh_hant.is_some() && self.target_lang(&lang) == "zh-hant";
+            let hold_draft = self.utterance.draft.zh_hant.is_some() && self.target_lang(&lang) == "zh-hant";
             let mut acc = String::new();
             cap.translation = self.translate(&cap.source, &cap.lang, mt, &mut |piece| {
                 if !hold_draft {
@@ -722,7 +754,7 @@ impl Session {
             })?;
             cap.stage = Stage::Final;
             self.next_id += 1;
-            self.draft_zh_hant = None;
+            self.utterance.draft.zh_hant = None;
             let range = (seg_start < seg_end).then(|| audio.start + seg_start..audio.start + seg_end);
             if let (Some(spans), Some(span)) = (&mut self.review_audio, &range) {
                 spans.push((self.entries.len(), span.clone()));
@@ -916,6 +948,66 @@ mod tests {
     }
 
     #[test]
+    fn failure_after_first_sentence_keeps_one_commit_and_context() {
+        struct FailSecond;
+        impl Translator for FailSecond {
+            fn translate(&mut self, r: &TranslateRequest, _: &mut dyn FnMut(&str)) -> Result<String, String> {
+                if r.history.is_empty() { Ok("第一句".into()) } else { Err("mt".into()) }
+            }
+        }
+        let mut s = Session::new(SessionConfig::default());
+        let mut a = asr(vec!["A longer first sentence. Another long sentence.", "Next sentence"]);
+        let mut caps = vec![];
+        let result = s.handle(Event::Final { start: 0, pcm: vec![0.; 8 * SEC] },
+            &mut a, &mut FailSecond, &mut |c| caps.push(c));
+        assert_eq!(result, Err("mt".into()));
+        assert_eq!(s.entries.len(), 1);
+        let mut mt = FakeMt(vec![]);
+        fin(&mut s, &mut a, &mut mt, &mut caps);
+        assert!(mt.0[0].contains(" h1 "));
+        assert_eq!(caps.iter().filter(|c| c.stage == Stage::Final).map(|c| c.id).collect::<Vec<_>>(), [0, 1]);
+    }
+
+    #[test]
+    fn terminal_asr_failure_retires_only_the_utterance() {
+        struct Failed;
+        impl Asr for Failed {
+            fn transcribe(&mut self, _: &[f32], _: Option<&str>, _: &str) -> Result<Transcript, String> {
+                Err("asr".into())
+            }
+        }
+        let mut s = Session::new(SessionConfig::default());
+        s.utterance.prev = Some("prev".into());
+        s.utterance.draft.zh_hant = Some("草稿".into());
+        s.cursor.committed = SEC;
+        s.cursor.split_tail = Some((SEC, "tail".into()));
+        assert!(s.handle(Event::Final { start: SEC, pcm: vec![0.; SEC] },
+            &mut Failed, &mut FakeMt(vec![]), &mut |_| {}).is_err());
+        assert!(s.utterance.prev.is_none() && s.utterance.draft.zh_hant.is_none());
+        assert!(s.cursor.split_tail.is_none());
+        assert_eq!(s.committed(), SEC);
+    }
+
+    #[test]
+    fn discarded_final_releases_the_next_draft() {
+        for ignored in ["", "あ", "Thank you for watching!"] {
+            let mut s = Session::new(SessionConfig { target_lang: "zh-hant".into(), ..Default::default() });
+            let mut a = asr(vec!["最初です", ignored, "次です"]);
+            let mut mt = ScriptMt(vec!["之前", "下一句"]);
+            let mut shown = vec![];
+            for ev in [
+                Event::Partial { start: 0, pcm: vec![0.; SEC] },
+                Event::Final { start: 0, pcm: vec![0.; SEC] },
+                Event::Partial { start: SEC, pcm: vec![0.; SEC] },
+            ] {
+                s.handle(ev, &mut a, &mut mt, &mut |c| shown.push(c.translation)).unwrap();
+            }
+            assert_eq!(shown, ["之前", "下一句"]);
+            assert!(s.entries.is_empty());
+        }
+    }
+
+    #[test]
     fn traditional_chinese_draft_grows_until_the_final_can_replace_it() {
         let cfg = SessionConfig { target_lang: "en".into(), alt_target_lang: "zh-hant".into(), ..Default::default() };
         let mut s = Session::new(cfg);
@@ -977,7 +1069,7 @@ mod tests {
         assert!(s.entries.is_empty(), "one partial alone commits nothing");
         part(&mut s, &mut a, &mut caps);
         assert_eq!(s.entries.iter().map(|e| e.source.as_str()).collect::<Vec<_>>(), ["Hello there, my friend."]);
-        assert_eq!((s.committed(), s.overlap.as_deref(), s.early_commits), (3 * SEC, Some("friend."), 1));
+        assert_eq!((s.committed(), s.utterance.overlap.as_deref(), s.early_commits), (3 * SEC, Some("friend."), 1));
         let last = caps.last().unwrap();
         assert!(last.stage == Stage::Partial && last.source == "How are you" && last.id == 1, "the rest is a new draft");
         s.handle(Event::Final { pcm: vec![0.0; 6 * SEC], start: 0 }, &mut a, &mut FakeMt(vec![]), &mut |c| caps.push(c)).unwrap();
@@ -994,7 +1086,7 @@ mod tests {
         let mut a = asr(vec!["ありがとうございます。まず", "ありがとうございます。まず、来月の", "います。まず、来月の納品です。"]);
         part(&mut s, &mut a, &mut caps);
         part(&mut s, &mut a, &mut caps);
-        assert_eq!((s.committed(), s.overlap.as_deref()), (7 * SEC / 4, Some("います。")), "not at the end of the partial's audio (#78)");
+        assert_eq!((s.committed(), s.utterance.overlap.as_deref()), (7 * SEC / 4, Some("います。")), "not at the end of the partial's audio (#78)");
         s.handle(Event::Final { pcm: vec![0.0; 6 * SEC], start: 0 }, &mut a, &mut FakeMt(vec![]), &mut |c| caps.push(c)).unwrap();
         let sources: Vec<_> = s.entries.iter().map(|e| e.source.as_str()).collect();
         assert_eq!(sources, ["ありがとうございます。", "まず、来月の納品です。"]);

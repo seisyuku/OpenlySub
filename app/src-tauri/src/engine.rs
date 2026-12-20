@@ -441,19 +441,9 @@ impl Translator for Plamo {
             // `special = false`: control tokens are never rendered, so a model that emits one by
             // mistake cannot leak it into a caption.
             out.extend(vocab.token_to_piece(tok, false, None));
-            if let Some(stop) = pfml::STOP.iter().find_map(|s| find(&out, s.as_bytes())) {
-                out.truncate(stop);
+            if emit_translation(&mut out, &mut emitted, on_piece) {
                 finished = true;
                 break;
-            }
-            // Emit only whole UTF-8 characters.
-            let valid = match std::str::from_utf8(&out[emitted..]) {
-                Ok(s) => s.len(),
-                Err(e) => e.valid_up_to(),
-            };
-            if valid > 0 {
-                on_piece(std::str::from_utf8(&out[emitted..emitted + valid]).unwrap());
-                emitted += valid;
             }
             batch.clear();
             batch.add(tok, pos, &[0], true).map_err(|e| e.to_string())?;
@@ -477,8 +467,52 @@ impl Translator for Plamo {
     }
 }
 
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
+// Hold an incomplete UTF-8 character or a possible delimiter until the next token.
+// At EOG the final result includes any literal, unfinished delimiter prefix.
+fn emit_translation(out: &mut Vec<u8>, emitted: &mut usize, emit: &mut dyn FnMut(&str)) -> bool {
+    let stop = pfml::STOP.iter().filter_map(|s| {
+        out.windows(s.len()).position(|w| w == s.as_bytes())
+    }).min();
+    if let Some(end) = stop { out.truncate(end); }
+    let mut end = out.len();
+    if stop.is_none() {
+        for marker in pfml::STOP {
+            let bytes = marker.as_bytes();
+            for n in (1..bytes.len()).rev() {
+                if out.ends_with(&bytes[..n]) {
+                    end = end.min(out.len() - n);
+                    break;
+                }
+            }
+        }
+    }
+    let pending = &out[*emitted..end];
+    let valid = std::str::from_utf8(pending).unwrap_or_else(|err| {
+        std::str::from_utf8(&pending[..err.valid_up_to()]).unwrap()
+    });
+    if !valid.is_empty() {
+        emit(valid);
+        *emitted += valid.len();
+    }
+    stop.is_some()
+}
+
+#[test]
+fn translation_holds_partial_utf8_and_control_tokens() {
+    for marker in pfml::STOP {
+        let mut out = vec![];
+        let mut sent = 0;
+        let mut shown = String::new();
+        for byte in format!("中文<3{marker}ignored").bytes() {
+            out.push(byte);
+            if emit_translation(&mut out, &mut sent, &mut |s| shown.push_str(s)) { break; }
+        }
+        assert_eq!(shown, "中文<3");
+        assert_eq!(out, shown.as_bytes());
+    }
+    let mut out = b"end<|".to_vec();
+    assert!(!emit_translation(&mut out, &mut 0, &mut |s| assert_eq!(s, "end")));
+    assert_eq!(out, b"end<|");
 }
 
 #[cfg(test)]
