@@ -7,6 +7,13 @@ const PLAMO_LICENSE_URLS = {
 
 const I18N = {
   ja: {
+    srt_experimental: "後から翻訳（実験機能）",
+    srt_explain: "高遅延モードでは字幕を非表示にし、原文を保存します。SRT 出力時に前後の文脈から文を組み直して翻訳します。中断時は source.jsonl から再翻訳できます。",
+    srt_wait: "原文を記録中です。再生終了後に「SRT を出力」を押し、翻訳と保存の完了をお待ちください。",
+    srt_output: "SRT を出力",
+    srt_processing: "SRT 出力中…",
+    srt_listening: "後から翻訳するために記録中",
+    err_srt_active: "「SRT を出力」を押して完了をお待ちください。",
     srt_title: "SRT 字幕の記録",
     srt_help: "保存先を選び、翻訳開始後に通常速度で続けて再生してください。確定した字幕を新しいフォルダーに保存します。",
     srt_name: "字幕名",
@@ -106,6 +113,13 @@ const I18N = {
     err_macos_audio: "システム音声の取り込みを開始できませんでした",
   },
   en: {
+    srt_experimental: "Deferred translation (experimental)",
+    srt_explain: "High latency. Hides the overlay and saves transcripts. Export SRT groups fragments and translates with context. Recover source.jsonl to retry translation.",
+    srt_wait: "Recording source text. At the end select Export SRT and wait for translation and saving.",
+    srt_output: "Export SRT",
+    srt_processing: "Exporting SRT…",
+    srt_listening: "Recording for deferred translation",
+    err_srt_active: "Select Export SRT and wait for completion.",
     srt_title: "Record SRT subtitles",
     srt_help: "Choose a folder. Once translation starts, play continuously at normal speed. Each final caption is saved in a new subfolder.",
     srt_name: "Subtitle name",
@@ -206,6 +220,13 @@ const I18N = {
   },
   // The terms and the PLaMo Community License exist only in Japanese and English; Chinese UIs show the English ones.
   "zh-hant": {
+    srt_experimental: "延後翻譯（實驗性）",
+    srt_explain: "高延遲模式會隱藏浮窗，先保存辨識原文。按「輸出 SRT」後依前後文重組翻譯。中斷時可選 source.jsonl 重新翻譯。",
+    srt_wait: "正在記錄原文。請在片尾按「輸出 SRT」，等翻譯及寫檔完成。",
+    srt_output: "輸出 SRT",
+    srt_processing: "正在輸出 SRT…",
+    srt_listening: "高延遲錄製中",
+    err_srt_active: "請先按「輸出 SRT」並等候完成。",
     srt_title: "錄製 SRT 字幕",
     srt_help: "選擇儲存位置後，等翻譯啟動再從頭以正常速度連續播放。每句定稿自動保存到新資料夾。",
     srt_name: "字幕名稱",
@@ -305,6 +326,13 @@ const I18N = {
     err_macos_audio: "無法開始擷取系統音訊",
   },
   "zh-hans": {
+    srt_experimental: "延后翻译（实验性）",
+    srt_explain: "高延迟模式会隐藏浮窗，先保存识别原文。按“输出 SRT”后根据上下文重组翻译。中断时可选择 source.jsonl 重新翻译。",
+    srt_wait: "正在记录原文。请在片尾按“输出 SRT”，等待翻译及写入完成。",
+    srt_output: "输出 SRT",
+    srt_processing: "正在输出 SRT…",
+    srt_listening: "高延迟录制中",
+    err_srt_active: "请先按“输出 SRT”并等待完成。",
     srt_title: "录制 SRT 字幕",
     srt_help: "选择保存位置后，等待翻译启动再从头以正常速度连续播放。每句定稿自动保存到新文件夹。",
     srt_name: "字幕名称",

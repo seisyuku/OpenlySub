@@ -296,22 +296,29 @@ async function saveVad(vad, recoverShortTurns = snap.settings.session.recover_sh
   finally { busy.delete("vad-save"); render(); }
 }
 
-const srt = { name: "", offset_ms: "0", translated: true, bilingual: true };
+const srt = { deferred: false, name: "", offset_ms: "0", translated: true, bilingual: true };
 let srtFolder = "";
 document.addEventListener("input", ({ target }) => {
   const key = target.dataset.srt;
   if (key && Object.hasOwn(srt, key)) srt[key] = target.type === "checkbox" ? target.checked : target.value;
+  if (key === "deferred") $("#srt-help").textContent = t(srt.deferred ? "srt_explain" : "srt_help");
 });
+
+function finishSrtLabel() {
+  if (!snap.deferred) return t(snap.phase === "stopping" ? "stopping" : "srt_finish");
+  return t(snap.phase === "stopping" ? "srt_processing" : "srt_output");
+}
 
 function recordingPanel(ready) {
   if (snap.recording) {
-    return card(t("srt_title"), `<p>${esc(srtFolder)}</p><p class="muted small">${t("srt_stop_note")}</p>
-      ${btn("complete-srt", t(snap.phase === "stopping" ? "stopping" : "srt_finish"), { cls: "primary", disabled: snap.phase !== "running" })}`);
+    return card(t("srt_title"), `<p>${esc(srtFolder)}</p><p class="muted small">${t(snap.deferred ? "srt_wait" : "srt_stop_note")}</p>
+      ${btn("complete-srt", finishSrtLabel(), { cls: "primary", disabled: snap.phase !== "running" })}`);
   }
   if (snap.running) return "";
   return `<details class="card" id="srt-options" ${srtExpanded ? "open" : ""}>
     <summary>${t("srt_title")}</summary>
-    <p class="muted small">${t("srt_help")}</p>
+    <label class="chk"><input type="checkbox" data-srt="deferred" ${srt.deferred ? "checked" : ""}> ${t("srt_experimental")}</label>
+    <p id="srt-help" class="muted small">${t(srt.deferred ? "srt_explain" : "srt_help")}</p>
     <label class="f"><span>${t("srt_name")}</span><input type="text" data-srt="name" value="${esc(srt.name)}" placeholder="OpenlySub"></label>
     <label class="f"><span>${t("srt_offset")}</span><input type="number" data-srt="offset_ms" value="${esc(srt.offset_ms)}" step="1"></label>
     <div class="row">
@@ -348,6 +355,7 @@ async function saveRecording(recover) {
     await settleAppearance();
     srtFolder = directory + "/" + name;
     await invoke("start_srt", { options });
+    srt.deferred = false;
     await refresh();
   }
 }
@@ -603,10 +611,10 @@ function render() {
     <div class="brand">OpenlySub</div>
     <nav>${Object.keys(PAGES).map((p) => `<button data-act="nav" data-id="${p}" class="${p === page ? "on" : ""}">${t("nav_" + p)}${p === "models" && !ready ? ' <span class="dot warn"></span>' : ""}</button>`).join("")}</nav>
     <div class="spacer"></div>
-    <button id="overlay-toggle" class="ovtoggle${snap.overlay_visible ? " on" : ""}" role="switch" aria-checked="${snap.overlay_visible ? "true" : "false"}" title="${esc(snap.overlay_visible ? t("hide_overlay") : t("show_overlay"))}"><span class="lbl">${t("overlay_toggle")}</span><span class="track"><span class="knob"></span></span></button>
-    ${snap.recording ? btn("complete-srt", t("srt_finish"), { cls: "primary", disabled: snap.phase !== "running" }) : ""}
-    ${btn("toggle", snap.running ? t("stop") : t("start"), { cls: `start ${snap.running ? "running" : "primary"}`, disabled: snap.running ? snap.phase === "stopping" : (!ready || busy.has("vad-save") || busy.has("review-audio-next")) })}
-    <p class="hint">${snap.running ? `<span class="dot live"></span>${t(["starting", "stopping"].includes(snap.phase) ? snap.phase : "live")}` : ready ? `${t("hotkey")}: <code>${esc(s.hotkey)}</code>` : t("need_setup")}</p>
+    <button ${snap.deferred ? "disabled" : ""} id="overlay-toggle" class="ovtoggle${snap.overlay_visible ? " on" : ""}" role="switch" aria-checked="${snap.overlay_visible ? "true" : "false"}" title="${esc(snap.overlay_visible ? t("hide_overlay") : t("show_overlay"))}"><span class="lbl">${t("overlay_toggle")}</span><span class="track"><span class="knob"></span></span></button>
+    ${snap.recording ? btn("complete-srt", finishSrtLabel(), { cls: "primary", disabled: snap.phase !== "running" }) : ""}
+    ${snap.deferred ? '<div id="srt-progress" aria-live="polite"></div>' : btn("toggle", snap.running ? t("stop") : t("start"), { cls: `start ${snap.running ? "running" : "primary"}`, disabled: snap.running ? snap.phase === "stopping" : (!ready || busy.has("vad-save") || busy.has("review-audio-next")) })}
+    <p class="hint">${snap.running ? `<span class="dot live"></span>${t(["starting", "stopping"].includes(snap.phase) ? snap.phase : snap.deferred ? "srt_listening" : "live")}` : ready ? `${t("hotkey")}: <code>${esc(s.hotkey)}</code>` : t("need_setup")}</p>
     <select data-k="ui_lang" data-t="str" aria-label="${t("ui_lang")}">${opts([["en", "English"], ["ja", "日本語"], ["zh-hant", "繁體中文"], ["zh-hans", "简体中文"]], s.ui_lang)}</select>
   </aside>
   <section id="page" data-page="${page}">${updateBanner()}${PAGES[page]()}</section>`;
@@ -998,6 +1006,10 @@ listen("update-download", (e) => {
   bar.max = e.payload.total;
   bar.value = e.payload.done;
   $("[data-upct]").textContent = `${Math.floor((100 * e.payload.done) / e.payload.total)}%`;
+});
+listen("srt-progress", ({ payload: [id, done, total] }) => {
+  const el = $("#srt-progress");
+  if (el && snap?.session_id === id) el.textContent = done + " / " + total;
 });
 listen("srt-finished", e => toast(t("srt_saved") + " · " + e.payload));
 listen("session-phase", () => refresh());

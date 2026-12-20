@@ -357,6 +357,7 @@ fn accept_terms(app: AppHandle) -> Result<(), String> {
 #[derive(Serialize)]
 struct Snapshot {
     recording: bool,
+    deferred: bool,
     settings_revision: u64,
     settings: Settings,
     vad_defaults: VadSettings,
@@ -398,12 +399,13 @@ fn snapshot(app: AppHandle, st: State<App>) -> Result<Snapshot, String> {
     let registry = registry(&app)?;
     let dir = models_dir(&app, &settings);
     let downloaded = registry.models.iter().filter(|m| download::present(&dir.join(&m.file), m.size)).map(|m| m.id.clone()).collect();
-    let (phase, recording) = {
+    let (phase, recording, deferred) = {
         let state = st.running.lock().unwrap();
-        (state.phase(), state.recording())
+        (state.phase(), state.recording(), state.deferred())
     };
     Ok(Snapshot {
         recording,
+        deferred,
         settings_revision,
         running: matches!(phase, Phase::Starting | Phase::Running | Phase::Stopping),
         phase,
@@ -711,8 +713,17 @@ fn complete_srt(app: AppHandle, st: State<App>, session_id: u64) -> Result<(), S
 }
 
 #[tauri::command]
-async fn recover_srt(path: PathBuf, options: recording::Options) -> Result<usize, String> {
-    tauri::async_runtime::spawn_blocking(move || recording::recover(&path, options))
+async fn recover_srt(app: AppHandle, path: PathBuf, options: recording::Options) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || recording::recover(&path, options, |entries| {
+        if !terms_accepted(&app) { return Err("terms not accepted".into()); }
+        let state = app.state::<App>();
+        let _lease = Maintenance::begin(&state.running)?;
+        let settings = state.settings.lock().unwrap().clone();
+        ensure_engines(&app, &state, &settings)?;
+        let mut engines = state.engines.lock().unwrap();
+        let engine = engines.as_mut().ok_or("models not loaded")?;
+        Session::translate_recording(settings.session, entries, &mut engine.mt, |_, _| {})
+    }))
         .await.map_err(|e| e.to_string())?
 }
 
@@ -720,8 +731,8 @@ fn begin_session(app: AppHandle, st: State<App>, options: Option<recording::Opti
     if !terms_accepted(&app) { return Err("terms not accepted".into()); }
     let ticket = {
         let mut state = st.running.lock().unwrap();
-        if options.is_some() {
-            state.reserve_session(true)?.ok_or("E_SESSION_BUSY")?
+        if let Some(opts) = &options {
+            state.reserve_session(true, opts.deferred)?.ok_or("E_SESSION_BUSY")?
         } else {
             let Some(ticket) = state.reserve()? else { return Ok(()) };
             ticket
@@ -810,7 +821,8 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
     drop(control);
     let _ = app.emit("session-reset", session_id);
     st.source_hub.reset_session(session_id);
-    if let Err(e) = set_visibility(app, Intent::Start) { report(app, e); }
+    let intent = if ticket.deferred { Intent::Manual(Some(false)) } else { Intent::Start };
+    if let Err(e) = set_visibility(app, intent) { report(app, e); }
     let _ = app.emit("running", true);
     let capture_review = retain_audio.then(|| st.history.clone());
     let producer = move || -> Result<(), String> {
@@ -881,11 +893,16 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
     let live_settings = st.settings.clone();
     let emit_app = app.clone();
     let source_hub = st.source_hub.clone();
+    let deferred = ticket.deferred;
     let (sink, writer) = if let Some(recording) = recording {
         let (tx, rx) = mpsc::channel();
         let app = app.clone();
         let handle = std::thread::Builder::new().name("srt-writer".into()).spawn(move || {
-            let result = recording.run(rx, |e| report(&app, e));
+            let result = if deferred {
+                recording.buffer(rx).map(|buffer| (Some(buffer), 0))
+            } else {
+                recording.run(rx, |e| report(&app, e)).map(|count| (None, count))
+            };
             if let Err(e) = &result { report(&app, e.clone()); }
             result
         }).map_err(|e| e.to_string())?;
@@ -894,8 +911,9 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
     let mut incomplete = false;
     let consumer = || {
         let mut session = Session::new(s.session.clone());
+        if deferred { session.defer_translation(); }
         session.on_commit(move |entry, span| {
-            history.lock().unwrap().commit(session_id, entry, span);
+            if !deferred { history.lock().unwrap().commit(session_id, entry, span); }
             if let Some(tx) = &sink { let _ = tx.send(entry.clone()); }
         });
         #[cfg(feature = "diarize")]
@@ -921,7 +939,7 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
             // Translation preferences stay live. Engine selection is fixed for this session.
-            session.cfg = live_settings.lock().unwrap_or_else(|e| e.into_inner()).session.clone();
+            if !deferred { session.cfg = live_settings.lock().unwrap_or_else(|e| e.into_inner()).session.clone(); }
             // Under load, skip stale partials: keep every final and only the newest partial.
             let batch: Vec<_> = std::iter::once(first).chain(ev_rx.try_iter()).collect();
             let n = batch.len();
@@ -951,16 +969,31 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
         }
     };
     let result = run_workers(ticket, producer, consumer);
-    *st.engines.lock().unwrap() = Some(engines);
-    if let Some(handle) = writer {
-        let count = handle.join().map_err(|_| "SRT writer panicked")??;
-        if result.is_ok() && ticket.draining() {
-            if incomplete { return Err("E_SRT_PARTIAL".into()); }
-            if count == 0 { return Err("E_SRT_EMPTY".into()); }
-            let _ = app.emit("srt-finished", count);
+    let output = (|| {
+        if let Some(handle) = writer {
+            let (buffer, mut count) = handle.join().map_err(|_| "SRT writer panicked")??;
+            if result.is_ok() && ticket.draining() {
+                if let Some(buffer) = buffer {
+                    let rows = Session::translate_recording(s.session, buffer.sources(), &mut engines.mt, |done, total| {
+                        let _ = app.emit("srt-progress", (session_id, done, total));
+                    })?;
+                    let mut archive = st.history.lock().unwrap();
+                    for entry in &rows {
+                        let span = entry.srt_audio_ms.map(|[a,b]| a as usize * 16..b as usize * 16);
+                        archive.commit(session_id, entry, span);
+                    }
+                    drop(archive);
+                    count = buffer.save_translation(&rows)?;
+                }
+                if incomplete { return Err("E_SRT_PARTIAL".into()); }
+                if count == 0 { return Err("E_SRT_EMPTY".into()); }
+                let _ = app.emit("srt-finished", count);
+            }
         }
-    }
-    result
+        result
+    })();
+    *st.engines.lock().unwrap() = Some(engines);
+    output
 }
 
 /// Even when inference unwinds, release the producer before the scope joins it.
@@ -1020,7 +1053,10 @@ fn load_speaker_models(app: &AppHandle, s: &Settings, session: &mut Session) {
 
 #[tauri::command]
 fn stop(app: AppHandle, st: State<App>) -> Result<(), String> {
-    if st.running.lock().unwrap().stop() {
+    let mut state = st.running.lock().unwrap();
+    if state.deferred() { return Err("E_SRT_ACTIVE".into()); }
+    if state.stop() {
+        drop(state);
         let _ = app.emit("session-phase", Phase::Stopping);
     }
     Ok(())
@@ -1066,6 +1102,8 @@ fn save_log(app: AppHandle, path: PathBuf) -> Result<(), String> {
 /// webview and the settings UI all stay in sync.
 fn set_visibility(app: &AppHandle, intent: Intent) -> Result<(), String> {
     let st = app.state::<App>();
+    if matches!(intent, Intent::Manual(None | Some(true)) | Intent::Preview(true, _))
+        && st.running.lock().unwrap().deferred() { return Err("E_SRT_ACTIVE".into()); }
     let show = {
         let mut state = st.overlay.lock().unwrap();
         state.transition(intent, |visible| {
@@ -1251,6 +1289,7 @@ fn write_export(path: &std::path::Path, body: &str) -> std::io::Result<()> {
 
 #[tauri::command]
 fn export_history(st: State<App>, path: PathBuf, format: String, with_source: bool, session_id: Option<u64>) -> Result<(), String> {
+    if st.running.lock().unwrap().deferred() { return Err("E_SRT_ACTIVE".into()); }
     let h = {
         let history = st.history.lock().unwrap();
         if let Some(id) = session_id { history.check(id, None)?; }
@@ -1632,6 +1671,12 @@ fn main() {
                 let mut state = st.running.lock().unwrap();
                 if state.busy() {
                     api.prevent_exit();
+                    if state.deferred() {
+                        drop(state);
+                        report(app, "E_SRT_ACTIVE".into());
+                        show_settings(app);
+                        return;
+                    }
                     if !state.exiting {
                         state.exiting = true;
                         state.stop();

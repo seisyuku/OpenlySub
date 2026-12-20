@@ -276,7 +276,10 @@ struct CommitCursor {
     split_tail: Option<(usize, String)>,
 }
 
+mod deferred;
+
 pub struct Session {
+    defer_translation: bool,
     commit: Option<Commit>,
     pub cfg: SessionConfig,
     pub entries: Vec<Entry>,
@@ -314,7 +317,7 @@ impl Session {
     }
 
     pub fn new(cfg: SessionConfig) -> Self {
-        Self { cfg, commit: None, entries: vec![], review_audio: None, history: vec![], next_id: 0, utterance: Utterance::default(), cursor: CommitCursor::default(), pos_ms: 0, early_commit: true, early_commits: 0, speaker_commit: false, speaker_commits: 0, embedder: None, segmenter: None, segment_s: 0.0, speakers: Clusterer::default(), embed_s: 0.0 }
+        Self { cfg, defer_translation: false, commit: None, entries: vec![], review_audio: None, history: vec![], next_id: 0, utterance: Utterance::default(), cursor: CommitCursor::default(), pos_ms: 0, early_commit: true, early_commits: 0, speaker_commit: false, speaker_commits: 0, embedder: None, segmenter: None, segment_s: 0.0, speakers: Clusterer::default(), embed_s: 0.0 }
     }
 
     pub fn retain_review_audio(&mut self) {
@@ -444,6 +447,7 @@ impl Session {
         // All terminal paths (including filtered, consumed and failed ones) retire
         // the draft. History and the committed sample boundary belong to the session.
         let terminal = ev.is_final();
+        if self.defer_translation && !terminal { return Ok(()); }
         let split = matches!(ev, Event::Split { .. });
         let result = self.process_event(ev, asr, mt, emit);
         if terminal {
@@ -724,7 +728,12 @@ impl Session {
     /// Each sentence's audio, from the word times (or by length without them), labels its speaker.
     #[allow(clippy::too_many_arguments)]
     fn finalize(&mut self, text: String, lang: String, start_ms: u64, end_ms: u64, audio: Audio, mt: &mut dyn Translator, emit: &mut dyn FnMut(Caption)) -> Result<(), String> {
-        let sentences = split_sentences(&punctuate(&text, &lang));
+        // Preserve actual ASR punctuation until the offline grouping pass.
+        let sentences = if self.defer_translation {
+            split_sentences(&text)
+        } else {
+            split_sentences(&punctuate(&text, &lang))
+        };
         let total: usize = sentences.iter().map(|s| s.chars().count()).sum::<usize>().max(1);
         let span = end_ms.saturating_sub(start_ms);
         let ends = sentence_ends(&text, &sentences);
@@ -744,14 +753,16 @@ impl Session {
             let to = start_ms + span * done as u64 / total as u64;
             let color = speaker.and_then(|s| self.speakers.color(s));
             let mut cap = Caption { id: self.next_id, stage: Stage::Streaming, lang: lang.clone(), source, translation: String::new(), speaker, color };
-            let hold_draft = self.utterance.draft.zh_hant.is_some() && self.target_lang(&lang) == "zh-hant";
-            let mut acc = String::new();
-            cap.translation = self.translate(&cap.source, &cap.lang, mt, &mut |piece| {
-                if !hold_draft {
-                    acc.push_str(piece);
-                    emit(Caption { translation: acc.clone(), ..cap.clone() });
-                }
-            })?;
+            if !self.defer_translation {
+                let hold_draft = self.utterance.draft.zh_hant.is_some() && self.target_lang(&lang) == "zh-hant";
+                let mut acc = String::new();
+                cap.translation = self.translate(&cap.source, &cap.lang, mt, &mut |piece| {
+                    if !hold_draft {
+                        acc.push_str(piece);
+                        emit(Caption { translation: acc.clone(), ..cap.clone() });
+                    }
+                })?;
+            }
             cap.stage = Stage::Final;
             self.next_id += 1;
             self.utterance.draft.zh_hant = None;
@@ -771,7 +782,11 @@ impl Session {
             if let Some(commit) = &mut self.commit {
                 commit(self.entries.last().unwrap(), range);
             }
-            emit(cap.clone());
+            if self.defer_translation {
+                cap.source = punctuate(&cap.source, &cap.lang);
+            } else {
+                emit(cap.clone());
+            }
             self.history.push((cap.source, cap.translation));
             if self.history.len() > HISTORY {
                 self.history.remove(0);
@@ -899,6 +914,18 @@ mod tests {
     const SEC: usize = 16000;
     fn fin(s: &mut Session, a: &mut FakeAsr, mt: &mut FakeMt, caps: &mut Vec<Caption>) {
         s.handle(Event::Final { pcm: vec![0.0; SEC], start: 0 }, a, mt, &mut |c| caps.push(c)).unwrap();
+    }
+
+    #[test]
+    fn deferred_capture_never_calls_translation_or_emits_captions() {
+        let mut s = Session::new(SessionConfig::default());
+        s.defer_translation();
+        let (mut a, mut mt, mut caps) = (asr(vec!["もしあの時"]), FakeMt(vec![]), vec![]);
+        s.handle(Event::Partial { pcm: vec![0.0; SEC], start: 0 }, &mut a, &mut mt, &mut |_| panic!()).unwrap();
+        fin(&mut s, &mut a, &mut mt, &mut caps);
+        assert!(mt.0.is_empty() && caps.is_empty());
+        assert_eq!(s.entries[0].source, "もしあの時");
+        assert!(s.entries[0].translation.is_empty());
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub struct Ticket {
     cancel: Arc<AtomicBool>,
     drain: Arc<AtomicBool>,
     pub recording: bool,
+    pub deferred: bool,
 }
 
 impl Ticket {
@@ -42,18 +43,20 @@ impl Lifecycle {
     pub fn busy(&self) -> bool { self.active() || self.maintenance }
 
     pub fn reserve(&mut self) -> Result<Option<Ticket>, String> {
-        self.reserve_session(false)
+        self.reserve_session(false, false)
     }
 
     pub fn recording(&self) -> bool { self.owner.as_ref().is_some_and(|t| t.recording) }
 
-    pub fn reserve_session(&mut self, recording: bool) -> Result<Option<Ticket>, String> {
+    pub fn deferred(&self) -> bool { self.owner.as_ref().is_some_and(|t| t.deferred) }
+
+    pub fn reserve_session(&mut self, recording: bool, deferred: bool) -> Result<Option<Ticket>, String> {
         if self.exiting || self.maintenance || self.phase == Phase::Stopping {
             return Err("E_SESSION_BUSY".into());
         }
         if self.active() { return Ok(None); }
         self.generation += 1;
-        let ticket = Ticket { id: self.generation, recording, drain: Arc::new(AtomicBool::new(false)), cancel: Arc::new(AtomicBool::new(false)) };
+        let ticket = Ticket { id: self.generation, recording, deferred, drain: Arc::new(AtomicBool::new(false)), cancel: Arc::new(AtomicBool::new(false)) };
         self.owner = Some(ticket.clone());
         self.phase = Phase::Starting;
         Ok(Some(ticket))
@@ -79,7 +82,7 @@ impl Lifecycle {
 
     pub fn stop(&mut self) -> bool {
         let Some(owner) = &self.owner else { return false };
-        if self.phase == Phase::Stopping { return false; }
+        if self.phase == Phase::Stopping || owner.deferred && self.phase == Phase::Running { return false; }
         owner.cancel();
         self.phase = Phase::Stopping;
         true
@@ -139,7 +142,7 @@ mod tests {
         assert!(state.complete_recording(first.id).is_err());
         state.stop();
         state.finish(&first, false);
-        let recording = state.reserve_session(true).unwrap().unwrap();
+        let recording = state.reserve_session(true, false).unwrap().unwrap();
         assert!(state.ready(&recording));
         assert!(state.complete_recording(first.id).is_err());
         state.complete_recording(recording.id).unwrap();

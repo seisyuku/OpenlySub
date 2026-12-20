@@ -10,6 +10,8 @@ pub struct Options {
     offset_ms: i64,
     translated: bool,
     bilingual: bool,
+    #[serde(default)]
+    pub deferred: bool,
 }
 
 impl Options {
@@ -45,10 +47,14 @@ impl Recording {
         fs::create_dir(&dir).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists { "E_SRT_EXISTS".into() } else { io_error(e) }
         })?;
-        let journal = dir.join("captions.jsonl");
+        Self::open(dir, options)
+    }
+
+    fn open(dir: PathBuf, options: Options) -> Result<Self, String> {
+        let journal = dir.join(if options.deferred { "source.jsonl" } else { "captions.jsonl" });
         let result = (|| {
             let mut file = File::create_new(&journal)?;
-            let header = Header { version: 1, offset_ms: options.offset_ms };
+            let header = Header { version: if options.deferred { 2 } else { 1 }, offset_ms: options.offset_ms };
             writeln!(file, "{}", serde_json::to_string(&header)?)?;
             file.sync_data()?;
             Ok::<_, std::io::Error>(file)
@@ -81,6 +87,20 @@ impl Recording {
         Ok(entries.len())
     }
 
+    pub fn buffer(mut self, rx: std::sync::mpsc::Receiver<Entry>) -> Result<Self, String> {
+        for entry in rx { self.append(entry)?; }
+        Ok(self)
+    }
+
+    pub fn sources(&self) -> &[Entry] { &self.entries }
+
+    pub fn save_translation(mut self, entries: &[Entry]) -> Result<usize, String> {
+        self.options.deferred = false;
+        let mut output = Self::open(self.dir, self.options)?;
+        for entry in entries { output.append(entry.clone())?; }
+        output.publish()
+    }
+
     pub fn run(mut self, rx: std::sync::mpsc::Receiver<Entry>, warn: impl Fn(String)) -> Result<usize, String> {
         let mut result = Ok(0);
         while let Ok(first) = rx.recv() {
@@ -111,13 +131,14 @@ fn shifted(entries: &[Entry], offset: i64) -> Vec<Entry> {
 }
 
 /// Read only newline-terminated commits. A torn final write is never a subtitle.
-pub fn recover(path: &Path, mut options: Options) -> Result<usize, String> {
+pub fn recover(path: &Path, mut options: Options,
+               translate: impl FnOnce(&[Entry]) -> Result<Vec<Entry>, String>) -> Result<usize, String> {
     options.validate()?;
     let mut reader = BufReader::new(File::open(path).map_err(io_error)?);
     let mut line = String::new();
     reader.read_line(&mut line).map_err(io_error)?;
     let header: Header = serde_json::from_str(&line).map_err(|_| "E_SRT_INVALID")?;
-    if header.version != 1 { return Err("E_SRT_INVALID".into()); }
+    if !matches!(header.version, 1 | 2) { return Err("E_SRT_INVALID".into()); }
     options.offset_ms = header.offset_ms.checked_add(options.offset_ms).ok_or("E_SRT_OPTIONS")?;
     let mut entries = Vec::new();
     let mut buf = Vec::new();
@@ -129,6 +150,8 @@ pub fn recover(path: &Path, mut options: Options) -> Result<usize, String> {
         entries.push(entry);
     }
     if entries.is_empty() { return Err("E_SRT_EMPTY".into()); }
+    if header.version == 2 { entries = translate(&entries)?; }
+    options.deferred = false;
     let mut output = Recording::create(options)?;
     for entry in entries { output.append(entry)?; }
     output.publish()
@@ -142,7 +165,7 @@ mod tests {
     fn a_blocked_srt_does_not_stop_the_journal() {
         let directory = std::env::temp_dir().join(format!("openlysub-blocked-{}", std::process::id()));
         fs::create_dir(&directory).unwrap();
-        let opts = Options { directory: directory.clone(), name: "clip".into(), offset_ms: 0, translated: true, bilingual: false };
+        let opts = Options { directory: directory.clone(), name: "clip".into(), offset_ms: 0, translated: true, bilingual: false, deferred: false };
         let recording = Recording::create(opts).unwrap();
         fs::create_dir(recording.dir.join("clip.srt")).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -160,7 +183,7 @@ mod tests {
     fn recovery_preserves_source_and_discards_torn_last_line() {
         let directory = std::env::temp_dir().join(format!("openlysub-srt-{}", std::process::id()));
         fs::create_dir(&directory).unwrap();
-        let mut opts = Options { directory: directory.clone(), name: "test".into(), offset_ms: 500, translated: true, bilingual: true };
+        let mut opts = Options { directory: directory.clone(), name: "test".into(), offset_ms: 500, translated: true, bilingual: true, deferred: false };
         let mut writer = Recording::create(opts.clone()).unwrap();
         assert!(Recording::create(opts.clone()).is_err());
         let row = Entry { source: "はい".into(), translation: "好的".into(), lang: "ja".into(), speaker: None,
@@ -175,7 +198,7 @@ mod tests {
         drop(writer);
         opts.name = "recovered".into();
         opts.offset_ms = -700;
-        assert_eq!(recover(&path, opts).unwrap(), 1);
+        assert_eq!(recover(&path, opts, |_| panic!("already translated")).unwrap(), 1);
         let both = fs::read_to_string(directory.join("recovered/recovered.bilingual.srt")).unwrap();
         assert!(both.contains("00:00:00,000 --> 00:00:00,700") && both.contains("はい\n好的"));
         fs::remove_dir_all(directory).unwrap();
