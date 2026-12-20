@@ -28,6 +28,63 @@ handlers['overlay-hidden']({payload:3});
 assert.equal(visible(),'');
 console.log('J1-J3 generation, terminal stage, revision and late hidden OK');
 async function main(){
+ const edits = base(), calls = [], replies = [];
+ let change, committed, snapshots;
+ edits.structuredClone = structuredClone;
+ edits.document.addEventListener = (name, fn) => { if (name === 'change') change = fn; };
+ edits.window.__TAURI__.core.invoke = (cmd, args) => {
+   if (cmd === "snapshot" && snapshots) return new Promise(resolve=>snapshots.push(resolve));
+   if (cmd === "snapshot" && committed) return Promise.resolve(structuredClone(committed));
+   if (cmd !== "save_settings") return new Promise(()=>{});
+   calls.push(args);
+   return new Promise((resolve,reject)=>replies.push({resolve,reject}));
+ };
+ const ui = vm.createContext(edits);
+ run(ui,src('app'));
+ const tick = () => new Promise(resolve=>setImmediate(resolve));
+ await tick();
+ run(ui,`render=()=>{};toast=()=>{};snap={settings_revision:0, settings:{overlay:{lines:2},ui_lang:"en",session:{}},
+   vad_defaults:{silence_ms:350},vad_presets:[["anime",{silence_ms:350}],["fast",{silence_ms:300}]]};
+   saveAppearance(); snap.settings.overlay.lines=4; snap.settings.ui_lang="ja"; saveSettings()`);
+ await tick();
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].settings.overlay.lines,2);
+ replies[0].resolve(1);
+ await tick();
+ assert.equal(calls[1].expectedRevision,1);
+ assert.equal(calls[1].settings.ui_lang,"ja");
+ assert.equal(calls[1].settings.overlay.lines,4);
+ replies[1].resolve(2);
+ await tick();
+ committed = structuredClone(run(ui,'snap'));
+ const failed = run(ui,'snap.settings.ui_lang="fr";Promise.allSettled([saveSettings(),saveSettings()])');
+ await tick();
+ replies[2].reject("busy");
+ assert((await failed).every(r=>r.status==="rejected"));
+ assert.equal(calls.length,3);
+ assert.equal(run(ui,'snap.settings.ui_lang'),"ja");
+ snapshots = [];
+ const first = run(ui,"refresh()");
+ await tick();
+ const second = run(ui,"refresh()");
+ await tick();
+ committed.session_id = 0;
+ committed.settings.source = {kind:"system"};
+ snapshots[1](structuredClone(committed));
+ await second;
+ committed.settings.ui_lang = "stale";
+ snapshots[0](structuredClone(committed));
+ await first;
+ assert.equal(run(ui,"snap.settings.ui_lang"),"ja");
+ console.log("out-of-order snapshots ignored");
+ run(ui,'persist=async()=>{}');
+ for (const [value,ms,recover] of [["anime",350,true],["fast",300,true],["default",350,false],["450",450,false]]) {
+   change({target:{dataset:{k:value==="450"?"vad.silence_ms":"vad.preset",t:value==="450"?"number":"str"},value}});
+   await tick();
+   assert.equal(run(ui,"snap.settings.vad.silence_ms"),ms);
+   assert.equal(run(ui,"snap.settings.session.recover_short_turns"),recover);
+ }
+ console.log("settings 0 -> 1 -> 2, failed edit stays at 2, queue invalidated, anime/fast/default/custom passed");
  const previewEnv = base();
  let attempts = 0;
  previewEnv.window.__TAURI__.core.invoke = cmd => {

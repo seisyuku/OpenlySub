@@ -6,6 +6,7 @@ mod hw;
 mod lifecycle;
 use lifecycle::{Lifecycle, Maintenance, Phase, Ticket};
 mod profile;
+mod settings_commit;
 #[cfg(windows)]
 mod single_instance;
 mod speech_asr;
@@ -284,6 +285,9 @@ struct App {
     /// Shared with the session thread, which copies `session` from it before every utterance so
     /// that edits made on the Translate page apply without stopping and starting again.
     settings: Arc<Mutex<Settings>>,
+    settings_write: Mutex<()>,
+    settings_read_error: Mutex<Option<String>>,
+    settings_revision: AtomicU64,
     engines: Arc<Mutex<Option<Engines>>>,
     running: Mutex<Lifecycle>,
     model_files: Mutex<()>,
@@ -314,19 +318,6 @@ const SOURCE_FILES: &[browser_source::File] = &[
     ("/overlay-config.js", "text/javascript; charset=utf-8", include_str!("../../ui/overlay-config.js")),
     ("/overlay.js", "text/javascript; charset=utf-8", include_str!("../../ui/overlay.js")),
 ];
-
-/// Starts, moves or stops the browser source server to match the settings, and sends it the appearance.
-/// Only the overlay's own settings leave the app: the rest (folders, glossary) is not its business.
-fn sync_browser_source(st: &App, s: &Settings) -> Result<(), String> {
-    let mut server = st.source_server.lock().unwrap();
-    if !s.browser_source {
-        *server = None;
-    } else if server.as_ref().map(browser_source::Server::port) != Some(s.browser_source_port) {
-        *server = Some(browser_source::serve(s.browser_source_port, SOURCE_FILES, st.source_hub.clone()).map_err(|e| format!("Browser source: 127.0.0.1:{}: {e}", s.browser_source_port))?);
-    }
-    st.source_hub.set_settings(serde_json::json!({ "overlay": s.overlay, "ui_lang": s.ui_lang }).to_string());
-    Ok(())
-}
 
 fn config_dir(app: &AppHandle) -> PathBuf {
     app.path().app_config_dir().expect("config dir")
@@ -362,14 +353,9 @@ fn accept_terms(app: AppHandle) -> Result<(), String> {
     std::fs::write(dir.join("terms-accepted"), TERMS_VERSION).map_err(|e| e.to_string())
 }
 
-fn save(app: &AppHandle, s: &Settings) -> Result<(), String> {
-    let dir = config_dir(app);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("settings.json"), serde_json::to_string_pretty(s).unwrap()).map_err(|e| e.to_string())
-}
-
 #[derive(Serialize)]
 struct Snapshot {
+    settings_revision: u64,
     settings: Settings,
     vad_defaults: VadSettings,
     vad_silence_options: &'static [u16],
@@ -403,12 +389,16 @@ struct Snapshot {
 
 #[tauri::command]
 fn snapshot(app: AppHandle, st: State<App>) -> Result<Snapshot, String> {
-    let settings = st.settings.lock().unwrap().clone();
+    let (settings, settings_revision) = {
+        let current = st.settings.lock().unwrap();
+        (current.clone(), st.settings_revision.load(Ordering::Relaxed))
+    };
     let registry = registry(&app)?;
     let dir = models_dir(&app, &settings);
     let downloaded = registry.models.iter().filter(|m| download::present(&dir.join(&m.file), m.size)).map(|m| m.id.clone()).collect();
     let phase = st.running.lock().unwrap().phase();
     Ok(Snapshot {
+        settings_revision,
         running: matches!(phase, Phase::Starting | Phase::Running | Phase::Stopping),
         phase,
         session_id: st.session_seq.load(Ordering::SeqCst),
@@ -505,17 +495,14 @@ fn install_update(app: AppHandle, st: State<App>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, st: State<App>, mut settings: Settings) -> Result<(), String> {
-    settings.vad.normalize();
-    let old = std::mem::replace(&mut *st.settings.lock().unwrap(), settings.clone());
-    if old.hotkey != settings.hotkey {
-        let gs = app.global_shortcut();
-        let _ = gs.unregister(old.hotkey.as_str());
-        gs.register(settings.hotkey.as_str()).map_err(|e| e.to_string())?;
-    }
-    save(&app, &settings)?;
-    app.emit("settings", &settings).map_err(|e| e.to_string())?;
-    sync_browser_source(&st, &settings)
+fn save_settings(app: AppHandle, st: State<App>, settings: Settings, expected_revision: u64) -> Result<u64, String> {
+    let gs = app.global_shortcut();
+    let rev = settings_commit::commit(&st, settings, expected_revision, &config_dir(&app),
+        |key| gs.is_registered(key),
+        |key| gs.register(key).map_err(|e| e.to_string()),
+        |key| gs.unregister(key).map_err(|e| e.to_string()),
+        |s| app.emit("settings", s).map_err(|e| e.to_string()))?;
+    Ok(rev)
 }
 
 #[derive(Serialize)]
@@ -1485,30 +1472,25 @@ fn main() {
                 log::error!("could not import previous settings: {error}");
             }
             let path = config_dir(&h).join("settings.json");
-            let mut s: Settings = match std::fs::read_to_string(&path) {
-                Err(_) => Settings::default(),
-                Ok(j) => serde_json::from_str(&j).unwrap_or_else(|e| {
-                    // Keep the unreadable file instead of silently overwriting it on the next save.
-                    log::error!("settings.json: {e}; moved to settings.json.bak");
-                    let _ = std::fs::rename(&path, path.with_extension("json.bak"));
-                    Settings::default()
-                }),
-            };
-            // One-time: turn the removed GPU settings into the per-model choice before anything uses them.
-            s.migrate();
-            s.vad.normalize();
-            if let Some(selection) = s.selection.as_mut() {
-                if !speech_asr::SUPPORTED_ASR.contains(&selection.asr.as_str()) {
-                    selection.asr = speech_asr::WHISPER.into();
-                }
-            }
+            let mut errors = Vec::new();
+            let s = settings_commit::load(&path).unwrap_or_else(|e| {
+                let message = format!("Cannot read settings.json, saving disabled until restart: {e}");
+                errors.push(message.clone());
+                *app.state::<App>().settings_read_error.lock().unwrap() = Some(message);
+                Settings::default()
+            });
             if let Err(e) = h.global_shortcut().register(s.hotkey.as_str()) {
-                log::error!("hotkey {}: {e}", s.hotkey);
+                errors.push(format!("hotkey {}: {e}", s.hotkey));
             }
-            // The settings window does not exist yet, so it asks for the error once it has loaded.
-            if let Err(e) = sync_browser_source(&app.state::<App>(), &s) {
-                log::error!("{e}");
-                *app.state::<App>().startup_error.lock().unwrap() = Some(e);
+            let state = app.state::<App>();
+            match settings_commit::prepare(&state, &s) {
+                Ok(server) => settings_commit::publish(&state, &s, server),
+                Err(e) => errors.push(e),
+            }
+            if !errors.is_empty() {
+                let message = errors.join("\n");
+                log::error!("{message}");
+                *state.startup_error.lock().unwrap() = Some(message);
             }
             *app.state::<App>().settings.lock().unwrap() = s;
             // The windows are created here and not by Tauri (`"create": false` in tauri.conf.json), which would do

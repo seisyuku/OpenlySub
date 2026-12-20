@@ -56,19 +56,29 @@ async function refresh() {
   // below does not revert the controls (for example when a hotkey starts translation mid-drag).
   await settleAppearance();
   const id = ++refreshId;
+  const edit = editId;
   const next = await invoke("snapshot");
-  if (id !== refreshId || next.session_id < historySession) return;
+  if (id !== refreshId) return;
+  if (edit !== editId) return refresh();
+  if (next.settings_revision < snap?.settings_revision) return;
+  if (next.session_id < historySession) return;
   snap = next;
   resetHistory(snap.session_id);
   snap.settings.overlay = overlayConfig(snap.settings.overlay);
   if (!snap.settings.ui_lang) {
     snap.settings.ui_lang = detectUiLang(navigator.languages);
     // A failed save must not keep the first screen blank; the detected language still applies this session.
-    try { await invoke("save_settings", { settings: snap.settings }); }
+    try { await saveSettings(); }
     catch (e) { toast(errText(e), "error"); }
   }
   // Listed only while the app source is chosen: on macOS the list asks for the Screen Recording permission.
-  if (snap.settings.source.kind === "app") apps = await invoke("audio_apps").catch((e) => (toast(errText(e), "error"), []));
+  if (snap.settings.source.kind === "app") {
+    const beforeList = editId;
+    const list = await invoke("audio_apps").catch((e) => (toast(errText(e), "error"), []));
+    if (id !== refreshId) return;
+    if (beforeList !== editId) return refresh();
+    apps = list;
+  }
   // Also after a settings save, so turning automatic download on fetches a pending update right away.
   if (id !== refreshId) return;
   if (snap.terms_accepted) checkUpdate().then(downloadUpdate);
@@ -101,7 +111,7 @@ async function downloadUpdate(manual = false) {
 }
 
 async function persist() {
-  try { await invoke("save_settings", { settings: snap.settings }); toast(t("saved")); }
+  try { await saveSettings(); toast(t("saved")); }
   catch (e) { toast(errText(e), "error"); }
   await refresh();
 }
@@ -616,14 +626,39 @@ const APPEARANCE_SAVE_MS = 80;
 let appearanceTimer = null;
 let appearanceSavedAt = 0;
 let appearanceErrorShown = false;
-// Saves are chained so two invokes cannot land out of order and leave an older snapshot on disk.
-let appearanceSave = Promise.resolve();
+// Every writer captures its own edit. A failed edit invalidates queued copies
+// derived from it, including any pending drag. Restore the committed snapshot.
+let writeTail = Promise.resolve(), writeEpoch = 0, editId = 0;
+function saveSettings() {
+  const settings = structuredClone(snap.settings);
+  const epoch = writeEpoch;
+  editId++;
+  const write = writeTail.then(async () => {
+    if (epoch !== writeEpoch) throw new Error("Settings changed. Retry the edit.");
+    try {
+      snap.settings_revision = await invoke("save_settings", { settings, expectedRevision: snap.settings_revision });
+    } catch (error) {
+      try {
+        const current = await invoke("snapshot");
+        snap.settings = current.settings;
+        snap.settings.overlay = overlayConfig(snap.settings.overlay);
+        snap.settings_revision = current.settings_revision;
+        if (!snap.settings.ui_lang) snap.settings.ui_lang = detectUiLang(navigator.languages);
+        render();
+      } finally {
+        writeEpoch++;
+        if (appearanceTimer) { clearTimeout(appearanceTimer); appearanceTimer = null; }
+      }
+      throw error;
+    }
+  });
+  writeTail = write.catch(() => {});
+  return write;
+}
 function saveAppearance() {
   if (!snap) return;
   appearanceSavedAt = Date.now();
-  appearanceSave = appearanceSave
-    .catch(() => {})
-    .then(() => invoke("save_settings", { settings: snap.settings }))
+  saveSettings()
     .then(
       () => { appearanceErrorShown = false; },
       (e) => {
@@ -635,6 +670,7 @@ function saveAppearance() {
     );
 }
 function saveAppearanceSoon() {
+  editId++;
   if (appearanceTimer) return;
   appearanceTimer = setTimeout(() => { appearanceTimer = null; saveAppearance(); }, Math.max(0, APPEARANCE_SAVE_MS - (Date.now() - appearanceSavedAt)));
 }
@@ -645,7 +681,9 @@ function flushAppearance() {
 /** Saves and waits for a pending appearance change, so a snapshot cannot overwrite a drag in progress. */
 async function settleAppearance() {
   if (appearanceTimer) { clearTimeout(appearanceTimer); appearanceTimer = null; saveAppearance(); }
-  await appearanceSave;
+  const pending = writeTail;
+  await pending;
+  if (pending !== writeTail || appearanceTimer) return settleAppearance();
 }
 /** Applies one appearance control to the in-memory settings and updates its readout. */
 function applyAppearance(el) {
@@ -763,7 +801,7 @@ async function act(name, id, el) {
     if (key !== modelKey()) return refresh();
     snap.settings.tier = d.tier;
     snap.settings.selection = d.selection;
-    await invoke("save_settings", { settings: snap.settings });
+    await saveSettings();
     toast(`${t("detected")}: ${t("tier")} ${d.tier}`);
   }
   if (name === "download") {
@@ -791,7 +829,7 @@ async function act(name, id, el) {
     // Click-through is an interaction setting, not a look, so resetting the appearance keeps it.
     const { clickThrough } = snap.settings.overlay;
     snap.settings.overlay = { ...OVERLAY_DEFAULTS, clickThrough };
-    await invoke("save_settings", { settings: snap.settings });
+    await saveSettings();
     toast(t("appearance_reset"));
   }
   if (name === "bench") {
@@ -803,7 +841,7 @@ async function act(name, id, el) {
       benchMsg += ` · ${t("downgrade")} → ${b.downgraded_to.tier}`;
       snap.settings.tier = b.downgraded_to.tier;
       snap.settings.selection = b.downgraded_to.selection;
-      await invoke("save_settings", { settings: snap.settings });
+      await saveSettings();
     }
     toast(t("bench_done"));
   }
@@ -811,7 +849,7 @@ async function act(name, id, el) {
   if (name === "delete") { await invoke("delete_model", { id }); toast(t("deleted")); }
   if (name === "dir") {
     const d = await openDialog({ directory: true });
-    if (d) { snap.settings.models_dir = d; await invoke("save_settings", { settings: snap.settings }); toast(t("saved")); }
+    if (d) { snap.settings.models_dir = d; await saveSettings(); toast(t("saved")); }
   }
   if (name === "export-txt" || name === "export-srt") {
     const sessionId = historySession;

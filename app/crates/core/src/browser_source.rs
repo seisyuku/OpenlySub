@@ -88,11 +88,27 @@ impl Drop for Server {
 }
 
 pub fn serve(port: u16, files: &'static [File], hub: Arc<Hub>) -> io::Result<Server> {
+    Ok(prepare(port, files, hub)?.activate())
+}
+
+/// Bind and reserve the worker, but serve no requests until the settings commit.
+pub struct Prepared(mpsc::Sender<()>, Server);
+
+impl Prepared {
+    pub fn activate(self) -> Server {
+        let _ = self.0.send(());
+        self.1
+    }
+}
+
+pub fn prepare(port: u16, files: &'static [File], hub: Arc<Hub>) -> io::Result<Prepared> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     let addr = listener.local_addr()?;
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
-    std::thread::spawn(move || {
+    let (activate, ready) = mpsc::channel();
+    std::thread::Builder::new().spawn(move || {
+        if ready.recv().is_err() { return; }
         // shortcut: one request at a time on this thread, enough for a few local browser sources;
         // move to a thread per connection if a slow client ever delays another.
         for stream in listener.incoming() {
@@ -106,8 +122,8 @@ pub fn serve(port: u16, files: &'static [File], hub: Arc<Hub>) -> io::Result<Ser
         // Close the port before the streams, so nothing can connect once they have ended.
         drop(listener);
         hub.clients.lock().unwrap().streams.retain(|c| !Arc::ptr_eq(&c.owner, &stopped));
-    });
-    Ok(Server { addr, stop })
+    })?;
+    Ok(Prepared(activate, Server { addr, stop }))
 }
 
 fn handle(mut stream: TcpStream, port: u16, files: &[File], hub: &Hub, owner: &Arc<AtomicBool>) -> io::Result<()> {
