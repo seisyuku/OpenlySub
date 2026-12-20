@@ -470,6 +470,10 @@ async fn download_update(app: AppHandle) -> Result<(), String> {
             }
         }
         let mut last = 0;
+        let path = dir.join(&file);
+        if download::present(&path, a.size) && !download::verified(&path, a.size, &a.sha256)? {
+            return Err("Cached installer checksum mismatch".to_string());
+        }
         download::fetch_file(&a.url, &file, a.size, &a.sha256, &dir, &mut |done, total| {
             if done - last > (1 << 20) || done == total {
                 last = done;
@@ -484,10 +488,12 @@ async fn download_update(app: AppHandle) -> Result<(), String> {
 /// Starts the downloaded installer and quits, so the installer can replace the app's files.
 #[tauri::command]
 fn install_update(app: AppHandle, st: State<App>) -> Result<(), String> {
-    let file = st.update.lock().unwrap().as_ref().and_then(|i| i.installer_file()).ok_or("no update downloaded")?;
+    let info = st.update.lock().unwrap().clone().ok_or("no update downloaded")?;
+    let file = info.installer_file().ok_or("no update downloaded")?;
+    let asset = info.installer.ok_or("no update downloaded")?;
     let path = updates_dir(&app)?.join(file);
-    if !path.exists() {
-        return Err("no update downloaded".into());
+    if !download::verified(&path, asset.size, &asset.sha256)? {
+        return Err("Installer checksum mismatch".into());
     }
     update::launch(&path)?;
     app.exit(0);

@@ -30,6 +30,7 @@ pub struct Replayed {
     pub busy: f64,
 }
 
+/// Does not include recovery on skipped partials or capture and display latency.
 /// Replays the app's session loop (`start` in src-tauri) on a virtual clock, so a recorded clip
 /// shows the delays live audio would: the loop waits for an event, takes everything queued by
 /// then, drops every partial that is not the newest, and runs the rest in order.
@@ -93,5 +94,15 @@ mod tests {
         // Fast engines are idle between events: the delay is just the work.
         let r = replay(vec![(1.0, false, ()), (3.0, true, ())], |_| 0.25);
         assert_eq!((r.final_delays, r.partials_run), (vec![0.25], 1));
+    }
+
+    #[test]
+    fn simultaneous_finals_survive_backlog_in_order() {
+        let mut seen = Vec::new();
+        let r = replay(vec![(0., true, 0), (1., false, 1), (1., true, 2), (1., true, 3), (1., false, 4)],
+            |id| { seen.push(id); 1.0 });
+        assert_eq!(seen, [0, 2, 3, 4]);
+        assert_eq!(r.final_delays, [1., 1., 2.]);
+        assert_eq!((r.partials_run, r.partials_skipped), (1, 1));
     }
 }

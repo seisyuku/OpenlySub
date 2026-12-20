@@ -51,11 +51,18 @@ pub fn fetch_file(url: &str, file: &str, size: u64, sha256: &str, dir: &Path, pr
 }
 
 fn publish(part: &Path, dst: &Path, size: u64, sha256: &str) -> Result<(), String> {
-    let file = dst.display();
-    // Hash the whole .part (not the stream) so a resumed download is verified end to end.
+    if !verified(part, size, sha256)? {
+        let _ = fs::remove_file(part);
+        return Err(format!("{}: checksum mismatch, deleted partial file", dst.display()));
+    }
+    fs::rename(part, dst).map_err(|e| e.to_string())
+}
+
+/// A file length is useful for model discovery, but cannot establish installer integrity.
+pub(crate) fn verified(path: &Path, size: u64, sha256: &str) -> Result<bool, String> {
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
-    let mut r = fs::File::open(&part).map_err(|e| e.to_string())?;
+    let mut r = fs::File::open(path).map_err(|e| e.to_string())?;
     loop {
         let n = r.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 {
@@ -66,11 +73,20 @@ fn publish(part: &Path, dst: &Path, size: u64, sha256: &str) -> Result<(), Strin
     let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let length = r.metadata().map_err(|e| e.to_string())?.len();
     drop(r);
-    if got != sha256 || length != size {
-        let _ = fs::remove_file(&part);
-        return Err(format!("{file}: checksum mismatch, deleted partial file"));
-    }
-    fs::rename(&part, &dst).map_err(|e| e.to_string())
+    Ok(got == sha256 && length == size)
+}
+
+#[test]
+fn equal_size_does_not_verify_an_installer() {
+    let file = std::env::temp_dir().join(format!("openlysub-check-{}", std::process::id()));
+    let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    fs::File::create_new(&file).unwrap().write_all(b"abc").unwrap();
+    assert!(verified(&file, 3, hash).unwrap());
+    fs::write(&file, b"xyz").unwrap();
+    assert!(present(&file, 3));
+    assert!(!verified(&file, 3, hash).unwrap());
+    fs::remove_file(&file).unwrap();
+    assert!(verified(&file, 3, hash).is_err());
 }
 
 #[test]

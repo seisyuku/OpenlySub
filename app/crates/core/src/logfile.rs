@@ -63,7 +63,7 @@ impl State {
         }
         self.written += line.len() as u64 + 1;
         let line = if self.written > MAX_BYTES { "log is full; later messages are dropped" } else { line };
-        eprintln!("{line}");
+        let _ = writeln!(std::io::stderr(), "{line}");
         let _ = writeln!(self.out, "{line}");
     }
 }
@@ -173,5 +173,23 @@ mod tests {
         assert!(text.find("failed to initialize the context").unwrap() < text.find("=== this launch ===").unwrap());
         assert!(text.find("second launch").unwrap() > text.find("=== this launch ===").unwrap());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_log_marks_limit_once_and_rotates() {
+        let dir = std::env::temp_dir().join(format!("openlysub-limit-{}", std::process::id()));
+        let f = LogFile::open(&dir).unwrap();
+        f.state.lock().unwrap().written = MAX_BYTES;
+        log(&f, Level::Warn, "openlysub", "discard this");
+        log(&f, Level::Error, "openlysub", "discard this too");
+        drop(f);
+        let next = LogFile::open(&dir).unwrap();
+        let previous = std::fs::read_to_string(dir.join(PREVIOUS)).unwrap();
+        assert_eq!(previous.matches("log is full").count(), 1);
+        assert!(!previous.contains("discard"));
+        log(&next, Level::Info, "openlysub", "fresh");
+        assert!(read(&dir).contains("fresh"));
+        drop(next);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

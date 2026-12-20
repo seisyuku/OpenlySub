@@ -38,3 +38,16 @@ fn vendored_whisper_cpp_narrows_the_dtw_median_filter() {
         "the vendored whisper.cpp has the unpatched DTW assert that aborts the process (#93)"
     );
 }
+
+#[test]
+fn dtw_tokens_follow_original_pcm_even_in_incremental_builds() {
+    let cpp = include_str!("../../../vendor/whisper-rs-sys/whisper.cpp/src/whisper.cpp");
+    let accessor = cpp.split_once("struct whisper_token_data whisper_full_get_token_data_from_state(")
+        .unwrap().1.split_once("\n}").unwrap().0;
+    assert!(accessor.contains("token.t_dtw >= 0 && state->has_vad_segments"));
+    assert!(accessor.contains("token.t_dtw = map_processed_to_original_time(token.t_dtw, state->vad_mapping_table)"));
+    let build = include_str!("../../../vendor/whisper-rs-sys/build.rs");
+    assert!(build.contains("cargo:rerun-if-changed=whisper.cpp/src/whisper.cpp"));
+    let refresh = build.find(r#"std::fs::copy("whisper.cpp/src/whisper.cpp", whisper_root.join("src/whisper.cpp"))"#).unwrap();
+    assert!(refresh > build.find("fs_extra::dir::copy").unwrap());
+}

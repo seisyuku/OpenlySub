@@ -14,12 +14,16 @@ fn offline_playback() {
     assert!(!defaults.diarize && !defaults.session.recover_short_turns);
     assert_eq!([defaults.vad.silence_ms, ANIME.silence_ms, FAST.silence_ms], [350, 350, 300]);
     let mut mt = engine::Plamo::load(&path("plamo-3-translate-8b-q4_k_m"), 999, 8).unwrap();
+    // Optional extended run keeps a single VAD, session, history and engine pair.
+    // Feed blocks directly, so input duration is independent of processing time.
+    let soak = std::env::var_os("OPENLYSUB_SOAK").is_some();
     let cases = [
         ("short", speech_asr::WHISPER, defaults.vad, false),
         ("animation", speech_asr::WHISPER, ANIME, true),
         ("long", speech_asr::HAAS_F16, FAST, false),
     ];
     for (name, id, preset, recover) in cases {
+        if soak && name != "long" { continue; }
         let mut asr = Recognition::load(id, &path(id), &vad_path, true, 8).unwrap();
         let variants: &[(bool, bool)] = if name == "animation" && cfg!(feature = "diarize") {
             &[(true, false), (false, false), (false, true), (true, true)]
@@ -50,6 +54,10 @@ fn offline_playback() {
             let data = std::fs::read(root.join(format!("{name}.pcm"))).unwrap();
             let mut pcm: Vec<_> = data.chunks_exact(2)
                 .map(|x| i16::from_le_bytes([x[0], x[1]]) as f32 / 32768.).collect();
+            if soak {
+                assert!(!pcm.is_empty());
+                pcm = pcm.repeat((RATE * 1800).div_ceil(pcm.len()));
+            }
             pcm.resize(pcm.len() + RATE, 0.);
             let started = Instant::now();
             let mut events = Vec::new();
@@ -59,9 +67,14 @@ fn offline_playback() {
             let mut candidates = 0;
             let mut pos = 0;
             let mut seen = 0;
+            let mut minute = 1;
             for chunk in pcm.chunks(160) {
                 archive.lock().unwrap().recording.as_mut().unwrap().append(chunk);
                 pos += chunk.len();
+                if soak && pos >= minute * 60 * RATE {
+                    println!("SOAK {minute} samples={pos} finals={} elapsed_ms={}", finals.len(), started.elapsed().as_millis());
+                    minute += 1;
+                }
                 gaps.push(chunk);
                 ep.commit(s.committed());
                 ep.push_with_scores(chunk, &mut vad, &mut events, |scores| {
@@ -105,6 +118,11 @@ fn offline_playback() {
             assert!(scored <= pos && pos - scored < cfg.batch_frames.max(1) * openlysub_core::endpoint::FRAME);
             println!("GROUP {name} recovery={recover} speakers={speakers} labels={labelled} scores={score_count} gaps={candidates} finals={} elapsed_ms={}", finals.len(), started.elapsed().as_millis());
             if speakers || (name == "animation" && !recover) { continue; }
+            if soak {
+                assert!(minute > 30);
+                assert!(finals.windows(2).all(|w| w[1].0 == w[0].0 + 1 && w[1].1 >= w[0].1));
+                continue;
+            }
             // Output stays in the caller's private fixture directory.
             std::fs::write(root.join(format!("{name}.srt")), srt).unwrap();
             println!("PLAY {name} {}", serde_json::json!({"finals":finals,"ranges":spans}));
