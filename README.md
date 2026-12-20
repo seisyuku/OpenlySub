@@ -1,6 +1,8 @@
 # OpenlySub
 
 > [!TIP]
+> **[下載 OpenlySub 最新 Windows x64 版本](https://github.com/seisyuku/OpenlySub/releases/latest)**
+>
 > **[Windows 使用指南與常見問題](docs/FAQ.md)**
 >
 > 第一次使用？從[下載與啟動](docs/FAQ.md#下載與啟動)開始。遇到問題可直接查看[沒有字幕](docs/FAQ.md#檢查音訊來源)、[字幕延遲](docs/FAQ.md#改善處理速度)或[斷句調整](docs/FAQ.md#調整語音斷句)。

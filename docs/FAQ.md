@@ -1,6 +1,6 @@
 # OpenlySub 使用指南與常見問題
 
-適用於 [v0.9.1 Windows x64](https://github.com/seisyuku/OpenlySub/releases/tag/v0.9.1) · 本文以日文語音轉繁體中文字幕為例。
+適用於 [v0.9.2 Windows x64](https://github.com/seisyuku/OpenlySub/releases/tag/v0.9.2) · 本文以日文語音轉繁體中文字幕為例。
 
 第一次使用，請從[下載與啟動](#下載與啟動)開始。已經按下「開始翻譯」卻看不到字幕？播放一段人聲清楚的對話，等說話者停頓，再看 **翻譯 → 最近的字幕** 有沒有新增內容。這裡只列出已定稿的字幕。
 
@@ -20,18 +20,18 @@
 
 你需要 Windows 10／11 x64、至少 8 GB 記憶體，以及 Microsoft Edge WebView2 Runtime 和 Visual C++ x64 Runtime。使用預設 Whisper 搭配 PLaMo 8B Q4_K_M 時，建議預留 10 GB 磁碟空間。
 
-1. 開啟 [v0.9.1 發行頁](https://github.com/seisyuku/OpenlySub/releases/tag/v0.9.1)，從 **Assets** 下載 `OpenlySub-0.9.1-windows-x64.zip` 和 `SHA256SUMS.txt`。標示為 **Source code** 的檔案供開發者使用。
+1. 開啟 [v0.9.2 發行頁](https://github.com/seisyuku/OpenlySub/releases/tag/v0.9.2)，從 **Assets** 下載 `OpenlySub-0.9.2-windows-x64.zip` 和 `SHA256SUMS.txt`。標示為 **Source code** 的檔案供開發者使用。
 2. 在下載資料夾開啟 PowerShell，執行下方指令。確認輸出的雜湊值與 `SHA256SUMS.txt` 一致，大小寫可忽略。
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\OpenlySub-0.9.1-windows-x64.zip
+   Get-FileHash -Algorithm SHA256 .\OpenlySub-0.9.2-windows-x64.zip
    ```
 
 3. 對 ZIP 按右鍵，選擇「全部解壓縮」。保留所有子目錄和 DLL，再執行解壓後的 `openlysub.exe`。
 4. 首次使用請閱讀使用條款，同意後前往「準備模型」。
 
 > [!WARNING]
-> v0.9.1 的執行檔未簽章，Windows 可能顯示「未知的發行者」。若下載來源不明、雜湊不符或防毒軟體偵測到威脅，請先停止執行。不要關閉安全防護或從第三方網站單獨下載 DLL。
+> v0.9.2 的執行檔未簽章，Windows 可能顯示「未知的發行者」。若下載來源不明、雜湊不符或防毒軟體偵測到威脅，請先停止執行。不要關閉安全防護或從第三方網站單獨下載 DLL。
 
 <details>
 <summary>程式打不開、畫面空白，或提示已在執行</summary>
@@ -72,7 +72,7 @@ ZIP 約 104 MiB。語音辨識、翻譯及語音偵測（VAD）模型需要另�
 | 翻譯 | PLaMo 8B Q4_K_M | 5.28 GB |
 | 翻譯 | PLaMo 31B Q4_K_M | 19.53 GB |
 
-若系統磁碟空間有限，建議在下載前更改儲存位置。[查看完整模型清單](https://github.com/seisyuku/OpenlySub/blob/v0.9.1/app/models.json)
+若系統磁碟空間有限，建議在下載前更改儲存位置。[查看完整模型清單](https://github.com/seisyuku/OpenlySub/blob/v0.9.2/app/models.json)
 
 </details>
 
