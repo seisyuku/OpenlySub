@@ -296,6 +296,62 @@ async function saveVad(vad, recoverShortTurns = snap.settings.session.recover_sh
   finally { busy.delete("vad-save"); render(); }
 }
 
+const srt = { name: "", offset_ms: "0", translated: true, bilingual: true };
+let srtFolder = "";
+document.addEventListener("input", ({ target }) => {
+  const key = target.dataset.srt;
+  if (key && Object.hasOwn(srt, key)) srt[key] = target.type === "checkbox" ? target.checked : target.value;
+});
+
+function recordingPanel(ready) {
+  if (snap.recording) {
+    return card(t("srt_title"), `<p>${esc(srtFolder)}</p><p class="muted small">${t("srt_stop_note")}</p>
+      ${btn("complete-srt", t(snap.phase === "stopping" ? "stopping" : "srt_finish"), { cls: "primary", disabled: snap.phase !== "running" })}`);
+  }
+  if (snap.running) return "";
+  return `<details class="card" id="srt-options" ${srtExpanded ? "open" : ""}>
+    <summary>${t("srt_title")}</summary>
+    <p class="muted small">${t("srt_help")}</p>
+    <label class="f"><span>${t("srt_name")}</span><input type="text" data-srt="name" value="${esc(srt.name)}" placeholder="OpenlySub"></label>
+    <label class="f"><span>${t("srt_offset")}</span><input type="number" data-srt="offset_ms" value="${esc(srt.offset_ms)}" step="1"></label>
+    <div class="row">
+      <label class="chk"><input type="checkbox" data-srt="translated" ${srt.translated ? "checked" : ""}> ${t("srt_translated")}</label>
+      <label class="chk"><input type="checkbox" data-srt="bilingual" ${srt.bilingual ? "checked" : ""}> ${t("srt_both")}</label>
+    </div>
+    <div class="row">
+      ${btn("start-srt", t("srt_start"), { cls: "primary", disabled: !ready || busy.has("vad-save") })}
+      ${btn("recover-srt", t("srt_recover"))}
+    </div>
+    <p class="muted small">${t("srt_restore_help")}</p>
+  </details>`;
+}
+let srtExpanded = false;
+document.addEventListener("toggle", ({ target }) => {
+  if (target.id === "srt-options") srtExpanded = target.open;
+}, true);
+
+async function saveRecording(recover) {
+  const offset_ms = Number(srt.offset_ms);
+  if (!Number.isInteger(offset_ms) || Math.abs(offset_ms) > 86400000 || !(srt.translated || srt.bilingual)) {
+    throw "E_SRT_OPTIONS";
+  }
+  const path = recover && await openDialog({ filters: [{ name: "captions.jsonl", extensions: ["jsonl"] }] });
+  if (recover && !path) return;
+  const directory = await openDialog({ directory: true });
+  if (!directory) return;
+  const name = srt.name.trim() || "OpenlySub-" + new Date().toISOString().replace(/[:.]/g, "-");
+  const options = { ...srt, name, directory, offset_ms };
+  if (recover) {
+    const count = await invoke("recover_srt", { path, options });
+    toast(t("srt_saved") + " · " + count);
+  } else {
+    await settleAppearance();
+    srtFolder = directory + "/" + name;
+    await invoke("start_srt", { options });
+    await refresh();
+  }
+}
+
 function homePage() {
   const s = snap.settings;
   const { ready } = setupState();
@@ -325,6 +381,7 @@ function homePage() {
       ${select(t("tgt_lang"), "session.target_lang", langOpts(s.session.target_lang, [], TARGET_LANGS))}
       ${select(t("alt_lang"), "session.alt_target_lang", langOpts(s.session.alt_target_lang, [], TARGET_LANGS))}`)}
   </div>
+  ${recordingPanel(ready)}
   <details class="card"><summary>${t("tuning")}</summary>
     ${select(t("form"), "session.form", opts([["", t("form_default")], ["plain", t("plain")], ["polite", t("polite")]], s.session.form), "nullable")}
     ${field(t("context"), "session.use_context", "check")}
@@ -547,6 +604,7 @@ function render() {
     <nav>${Object.keys(PAGES).map((p) => `<button data-act="nav" data-id="${p}" class="${p === page ? "on" : ""}">${t("nav_" + p)}${p === "models" && !ready ? ' <span class="dot warn"></span>' : ""}</button>`).join("")}</nav>
     <div class="spacer"></div>
     <button id="overlay-toggle" class="ovtoggle${snap.overlay_visible ? " on" : ""}" role="switch" aria-checked="${snap.overlay_visible ? "true" : "false"}" title="${esc(snap.overlay_visible ? t("hide_overlay") : t("show_overlay"))}"><span class="lbl">${t("overlay_toggle")}</span><span class="track"><span class="knob"></span></span></button>
+    ${snap.recording ? btn("complete-srt", t("srt_finish"), { cls: "primary", disabled: snap.phase !== "running" }) : ""}
     ${btn("toggle", snap.running ? t("stop") : t("start"), { cls: `start ${snap.running ? "running" : "primary"}`, disabled: snap.running ? snap.phase === "stopping" : (!ready || busy.has("vad-save") || busy.has("review-audio-next")) })}
     <p class="hint">${snap.running ? `<span class="dot live"></span>${t(["starting", "stopping"].includes(snap.phase) ? snap.phase : "live")}` : ready ? `${t("hotkey")}: <code>${esc(s.hotkey)}</code>` : t("need_setup")}</p>
     <select data-k="ui_lang" data-t="str" aria-label="${t("ui_lang")}">${opts([["en", "English"], ["ja", "日本語"], ["zh-hant", "繁體中文"], ["zh-hans", "简体中文"]], s.ui_lang)}</select>
@@ -751,6 +809,8 @@ function modelKey() {
 }
 
 async function act(name, id, el) {
+  if (name === "start-srt" || name === "recover-srt") return saveRecording(name === "recover-srt");
+  if (name === "complete-srt") return invoke("complete_srt", { sessionId: snap.session_id });
   if (name === "nav") { if (id !== "history") stopReviewPlayback(); page = id; return render(); }
   if (name === "review-open") {
     const review = await invoke("begin_history_review");
@@ -939,6 +999,7 @@ listen("update-download", (e) => {
   bar.value = e.payload.done;
   $("[data-upct]").textContent = `${Math.floor((100 * e.payload.done) / e.payload.total)}%`;
 });
+listen("srt-finished", e => toast(t("srt_saved") + " · " + e.payload));
 listen("session-phase", () => refresh());
 listen("session-reset", (e) => resetHistory(e.payload));
 listen("running", () => refresh().then(loadHistory));

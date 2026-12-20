@@ -108,9 +108,26 @@ impl Endpointer {
         self.push_with_scores(pcm, vad, out, |_| {})
     }
 
+    /// Drain a recording at EOF. Pad only the VAD input, never the exported audio.
+    pub fn finish(mut self, vad: &mut dyn Vad, out: &mut Vec<Event>, observe: impl FnMut(&[f32])) -> Result<(), String> {
+        if !self.pending.is_empty() {
+            let actual = self.pending.len();
+            self.pending.resize(actual.next_multiple_of(FRAME), 0.);
+            let mut pcm = std::mem::take(&mut self.pending);
+            let scores = vad.probs(&pcm)?;
+            pcm.truncate(actual);
+            self.consume(&pcm, scores, out, observe, true)?;
+        }
+        if self.voiced > 0 && self.voiced * 1000 / RATE >= self.cfg.min_speech_ms {
+            let keep = self.buf.len() - self.silent + self.silent.min(self.cfg.post_roll_ms * RATE / 1000);
+            self.buf.truncate(keep);
+            out.push(Event::Final { pcm: self.buf, start: self.start });
+        }
+        Ok(())
+    }
+
     /// Report the scores for processed frames in stream order, including discarded audio.
-    pub fn push_with_scores(&mut self, pcm: &[f32], vad: &mut dyn Vad, out: &mut Vec<Event>, mut observe: impl FnMut(&[f32])) -> Result<(), String> {
-        let ms = |n: usize| n * 1000 / RATE;
+    pub fn push_with_scores(&mut self, pcm: &[f32], vad: &mut dyn Vad, out: &mut Vec<Event>, observe: impl FnMut(&[f32])) -> Result<(), String> {
         self.pending.extend_from_slice(pcm);
         if self.pending.len() < self.cfg.batch_frames.max(1) * FRAME {
             return Ok(());
@@ -118,7 +135,13 @@ impl Endpointer {
         let n = self.pending.len() / FRAME * FRAME;
         let pcm: Vec<f32> = self.pending.drain(..n).collect();
         let probs = vad.probs(&pcm)?;
-        if probs.len() != n / FRAME {
+        self.consume(&pcm, probs, out, observe, false)
+    }
+
+    fn consume(&mut self, pcm: &[f32], probs: Vec<f32>, out: &mut Vec<Event>,
+               mut observe: impl FnMut(&[f32]), finishing: bool) -> Result<(), String> {
+        let ms = |n: usize| n * 1000 / RATE;
+        if probs.len() != pcm.len().div_ceil(FRAME) {
             return Err("VAD returned an unexpected number of frame scores".into());
         }
         observe(&probs);
@@ -160,7 +183,7 @@ impl Endpointer {
                 self.silent = 0;
                 self.voiced = 0;
                 self.since_partial = 0;
-            } else if eligible && ms(self.since_partial) >= self.cfg.partial_every_ms {
+            } else if !finishing && eligible && ms(self.since_partial) >= self.cfg.partial_every_ms {
                 out.push(Event::Partial { pcm: self.buf.clone(), start: self.start });
                 self.since_partial = 0;
             }
@@ -380,6 +403,25 @@ mod tests {
                 |_| panic!("invalid batch published")).is_err());
             assert!(events.is_empty());
             assert_eq!(ep.pos, 0);
+        }
+    }
+
+    #[test]
+    fn finishing_drains_pending_speech_without_inventing_audio() {
+        for samples in [FRAME + 117, FRAME * 8, FRAME * 11 + 17] {
+            let mut ep = Endpointer::new(no_pre());
+            let mut events = Vec::new();
+            let mut vad = Energy(0.01);
+            ep.push(&vec![0.2; samples], &mut vad, &mut events).unwrap();
+            ep.finish(&mut vad, &mut events, |_| {}).unwrap();
+            assert_eq!(finals(&events), vec![samples]);
+        }
+        for level in [0., 0.2] {
+            let mut ep = Endpointer::new(EndpointConfig { min_speech_ms: 96, ..no_pre() });
+            let mut events = Vec::new();
+            ep.push(&[level; FRAME * 2 + 10], &mut Energy(0.01), &mut events).unwrap();
+            ep.finish(&mut Energy(0.01), &mut events, |_| {}).unwrap();
+            assert!(events.is_empty());
         }
     }
 }

@@ -6,6 +6,7 @@ mod hw;
 mod lifecycle;
 use lifecycle::{Lifecycle, Maintenance, Phase, Ticket};
 mod profile;
+mod recording;
 mod settings_commit;
 #[cfg(windows)]
 mod single_instance;
@@ -355,6 +356,7 @@ fn accept_terms(app: AppHandle) -> Result<(), String> {
 
 #[derive(Serialize)]
 struct Snapshot {
+    recording: bool,
     settings_revision: u64,
     settings: Settings,
     vad_defaults: VadSettings,
@@ -396,8 +398,12 @@ fn snapshot(app: AppHandle, st: State<App>) -> Result<Snapshot, String> {
     let registry = registry(&app)?;
     let dir = models_dir(&app, &settings);
     let downloaded = registry.models.iter().filter(|m| download::present(&dir.join(&m.file), m.size)).map(|m| m.id.clone()).collect();
-    let phase = st.running.lock().unwrap().phase();
+    let (phase, recording) = {
+        let state = st.running.lock().unwrap();
+        (state.phase(), state.recording())
+    };
     Ok(Snapshot {
+        recording,
         settings_revision,
         running: matches!(phase, Phase::Starting | Phase::Running | Phase::Stopping),
         phase,
@@ -689,15 +695,45 @@ async fn benchmark(app: AppHandle) -> Result<Bench, String> {
 
 #[tauri::command]
 fn start(app: AppHandle, st: State<App>) -> Result<(), String> {
+    begin_session(app, st, None)
+}
+
+#[tauri::command]
+fn start_srt(app: AppHandle, st: State<App>, options: recording::Options) -> Result<(), String> {
+    begin_session(app, st, Some(options))
+}
+
+#[tauri::command]
+fn complete_srt(app: AppHandle, st: State<App>, session_id: u64) -> Result<(), String> {
+    st.running.lock().unwrap().complete_recording(session_id)?;
+    let _ = app.emit("session-phase", Phase::Stopping);
+    Ok(())
+}
+
+#[tauri::command]
+async fn recover_srt(path: PathBuf, options: recording::Options) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || recording::recover(&path, options))
+        .await.map_err(|e| e.to_string())?
+}
+
+fn begin_session(app: AppHandle, st: State<App>, options: Option<recording::Options>) -> Result<(), String> {
     if !terms_accepted(&app) { return Err("terms not accepted".into()); }
-    let Some(ticket) = st.running.lock().unwrap().reserve()? else { return Ok(()) };
+    let ticket = {
+        let mut state = st.running.lock().unwrap();
+        if options.is_some() {
+            state.reserve_session(true)?.ok_or("E_SESSION_BUSY")?
+        } else {
+            let Some(ticket) = state.reserve()? else { return Ok(()) };
+            ticket
+        }
+    };
     let settings = st.settings.lock().unwrap().clone();
     let owner = app.clone();
     let task = ticket.clone();
     let _ = app.emit("session-phase", Phase::Starting);
     let spawned = std::thread::Builder::new().name("session-owner".into()).spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_session(&owner, &task, settings)
+            run_session(&owner, &task, settings, options)
         })).unwrap_or_else(|_| Err("session worker panicked".into()));
         finish_session(&owner, &task, result);
     });
@@ -730,7 +766,7 @@ fn finish_session(app: &AppHandle, ticket: &Ticket, result: Result<(), String>) 
     }
 }
 
-fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings) -> Result<(), String> {
+fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<recording::Options>) -> Result<(), String> {
     let st = app.state::<App>();
     if ticket.cancelled() { return Ok(()); }
     ensure_engines(app, &st, &s)?;
@@ -751,7 +787,9 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings) -> Result<(), Stri
     };
     let mut vad = engine::Silero::load(&vad_path.to_string_lossy())?;
     if ticket.cancelled() { return Ok(()); }
+    let recording = options.map(recording::Recording::create).transpose()?;
     let cap = capture::start(&s.source, audio_tx)?;
+    let capture_started = Instant::now();
     let endpoint = s.vad.endpoint();
     let can_recover = matches!(selection.asr.as_str(), speech_asr::WHISPER | speech_asr::WHISPER_Q8);
     log::info!(
@@ -776,15 +814,37 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings) -> Result<(), Stri
     let _ = app.emit("running", true);
     let capture_review = retain_audio.then(|| st.history.clone());
     let producer = move || -> Result<(), String> {
-        let _capture = cap;
+        let mut capture = Some(cap);
         let mut ep = Endpointer::new(endpoint);
         let mut gap_audio = can_recover.then(|| openlysub_core::gap_audio::GapAudio::new(endpoint.max_ms, endpoint.threshold));
         let mut out = Vec::new();
         let mut pos = 0;
+        let clock = capture_started;
         while !ticket.cancelled() {
+            if ticket.draining() { drop(capture.take()); }
             let chunk = match audio_rx.recv_timeout(std::time::Duration::from_millis(50)) {
                 Ok(chunk) => chunk,
+                // Process loopback may suspend packets in silence. Preserve elapsed time
+                // only for a continuous recording, and only while the queue is empty.
+                Err(mpsc::RecvTimeoutError::Timeout) if ticket.recording => {
+                    let rate = openlysub_core::endpoint::RATE;
+                    let elapsed = (clock.elapsed().as_secs_f64() * rate as f64) as usize;
+                    let missing = elapsed.saturating_sub(pos);
+                    if missing < rate / 4 { continue; }
+                    vec![0.; missing.min(rate)]
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) if capture.is_none() => {
+                    ep.commit(committed_ep.load(Ordering::SeqCst));
+                    ep.finish(&mut vad, &mut out, |scores| {
+                        if let Some(audio) = &mut gap_audio { audio.push_scores(scores); }
+                    })?;
+                    for event in out {
+                        let gap = gap_audio.as_mut().and_then(|audio| audio.between(&event));
+                        if ev_tx.send((event, pos, gap)).is_err() { break; }
+                    }
+                    return Ok(());
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err("audio capture disconnected".into()),
             };
             if let Some(audio) = &mut gap_audio {
@@ -821,10 +881,22 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings) -> Result<(), Stri
     let live_settings = st.settings.clone();
     let emit_app = app.clone();
     let source_hub = st.source_hub.clone();
+    let (sink, writer) = if let Some(recording) = recording {
+        let (tx, rx) = mpsc::channel();
+        let app = app.clone();
+        let handle = std::thread::Builder::new().name("srt-writer".into()).spawn(move || {
+            let result = recording.run(rx, |e| report(&app, e));
+            if let Err(e) = &result { report(&app, e.clone()); }
+            result
+        }).map_err(|e| e.to_string())?;
+        (Some(tx), Some(handle))
+    } else { (None, None) };
+    let mut incomplete = false;
     let consumer = || {
         let mut session = Session::new(s.session.clone());
         session.on_commit(move |entry, span| {
             history.lock().unwrap().commit(session_id, entry, span);
+            if let Some(tx) = &sink { let _ = tx.send(entry.clone()); }
         });
         #[cfg(feature = "diarize")]
         if s.diarize {
@@ -870,6 +942,7 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings) -> Result<(), Stri
                 }
                 if handle && !ticket.cancelled() {
                     if let Err(err) = session.handle(ev, asr, mt, &mut emit) {
+                        incomplete = true;
                         report(&emit_app, err);
                     }
                 }
@@ -879,6 +952,14 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings) -> Result<(), Stri
     };
     let result = run_workers(ticket, producer, consumer);
     *st.engines.lock().unwrap() = Some(engines);
+    if let Some(handle) = writer {
+        let count = handle.join().map_err(|_| "SRT writer panicked")??;
+        if result.is_ok() && ticket.draining() {
+            if incomplete { return Err("E_SRT_PARTIAL".into()); }
+            if count == 0 { return Err("E_SRT_EMPTY".into()); }
+            let _ = app.emit("srt-finished", count);
+        }
+    }
     result
 }
 
@@ -894,8 +975,10 @@ fn run_workers(
     }
     std::thread::scope(|scope| {
         let thread = scope.spawn(move || {
-            let _cancel = Cancel(ticket);
-            producer()
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(producer))
+                .unwrap_or_else(|_| Err("VAD worker panicked".into()));
+            if !ticket.draining() || result.is_err() { ticket.cancel(); }
+            result
         });
         let cancel = Cancel(ticket);
         consumer();
@@ -1537,7 +1620,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            snapshot, save_settings, detect, download, delete_model, benchmark, start, stop, history, history_snapshot, export_history, begin_history_review, export_history_review, set_review_audio_next, history_review_audio, clear_history_review_audio, terms_text, accept_terms, set_click_through, reset_overlay_position, open_url, show_overlay, set_overlay_preview, check_update, download_update, install_update, startup_error, audio_apps, ui_error, read_log, save_log
+            snapshot, save_settings, detect, download, delete_model, benchmark, start, start_srt, complete_srt, recover_srt, stop, history, history_snapshot, export_history, begin_history_review, export_history_review, set_review_audio_next, history_review_audio, clear_history_review_audio, terms_text, accept_terms, set_click_through, reset_overlay_position, open_url, show_overlay, set_overlay_preview, check_update, download_update, install_update, startup_error, audio_apps, ui_error, read_log, save_log
         ])
         .build(tauri::generate_context!())
         .expect("error while building openlysub")

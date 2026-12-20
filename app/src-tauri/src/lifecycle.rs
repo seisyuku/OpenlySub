@@ -17,9 +17,12 @@ pub enum Phase {
 pub struct Ticket {
     pub id: u64,
     cancel: Arc<AtomicBool>,
+    drain: Arc<AtomicBool>,
+    pub recording: bool,
 }
 
 impl Ticket {
+    pub fn draining(&self) -> bool { self.drain.load(Ordering::Acquire) }
     pub fn cancelled(&self) -> bool { self.cancel.load(Ordering::Acquire) }
     pub fn cancel(&self) { self.cancel.store(true, Ordering::Release); }
 }
@@ -39,12 +42,18 @@ impl Lifecycle {
     pub fn busy(&self) -> bool { self.active() || self.maintenance }
 
     pub fn reserve(&mut self) -> Result<Option<Ticket>, String> {
+        self.reserve_session(false)
+    }
+
+    pub fn recording(&self) -> bool { self.owner.as_ref().is_some_and(|t| t.recording) }
+
+    pub fn reserve_session(&mut self, recording: bool) -> Result<Option<Ticket>, String> {
         if self.exiting || self.maintenance || self.phase == Phase::Stopping {
             return Err("E_SESSION_BUSY".into());
         }
         if self.active() { return Ok(None); }
         self.generation += 1;
-        let ticket = Ticket { id: self.generation, cancel: Arc::new(AtomicBool::new(false)) };
+        let ticket = Ticket { id: self.generation, recording, drain: Arc::new(AtomicBool::new(false)), cancel: Arc::new(AtomicBool::new(false)) };
         self.owner = Some(ticket.clone());
         self.phase = Phase::Starting;
         Ok(Some(ticket))
@@ -56,6 +65,16 @@ impl Lifecycle {
         }
         self.phase = Phase::Running;
         true
+    }
+
+    pub fn complete_recording(&mut self, id: u64) -> Result<(), String> {
+        let owner = self.owner.as_ref().ok_or("E_SESSION_BUSY")?;
+        if owner.id != id || !owner.recording || self.phase != Phase::Running {
+            return Err("E_SESSION_BUSY".into());
+        }
+        self.phase = Phase::Stopping;
+        owner.drain.store(true, Ordering::Release);
+        Ok(())
     }
 
     pub fn stop(&mut self) -> bool {
@@ -110,6 +129,23 @@ mod tests {
             assert_eq!(s.phase(), Phase::Failed);
             assert!(!s.finish(&new, false));
         }
+    }
+
+    #[test]
+    fn finish_only_drains_the_current_recording() {
+        let mut state = Lifecycle::default();
+        let first = state.reserve().unwrap().unwrap();
+        assert!(state.ready(&first));
+        assert!(state.complete_recording(first.id).is_err());
+        state.stop();
+        state.finish(&first, false);
+        let recording = state.reserve_session(true).unwrap().unwrap();
+        assert!(state.ready(&recording));
+        assert!(state.complete_recording(first.id).is_err());
+        state.complete_recording(recording.id).unwrap();
+        assert!(recording.draining() && !recording.cancelled());
+        assert!(!state.stop() && state.reserve().is_err());
+        assert!(state.finish(&recording, false));
     }
 
     #[test]
