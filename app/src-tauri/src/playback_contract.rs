@@ -14,71 +14,101 @@ fn offline_playback() {
     assert!(!defaults.diarize && !defaults.session.recover_short_turns);
     assert_eq!([defaults.vad.silence_ms, ANIME.silence_ms, FAST.silence_ms], [350, 350, 300]);
     let mut mt = engine::Plamo::load(&path("plamo-3-translate-8b-q4_k_m"), 999, 8).unwrap();
-    for (name, id, preset, recover) in [
+    let cases = [
         ("short", speech_asr::WHISPER, defaults.vad, false),
         ("animation", speech_asr::WHISPER, ANIME, true),
         ("long", speech_asr::HAAS_F16, FAST, false),
-    ] {
+    ];
+    for (name, id, preset, recover) in cases {
         let mut asr = Recognition::load(id, &path(id), &vad_path, true, 8).unwrap();
-        let mut vad = engine::Silero::load(vad_path.to_str().unwrap()).unwrap();
-        let cfg = preset.endpoint();
-        let mut ep = Endpointer::new(cfg);
-        let mut gaps = GapAudio::new(cfg.max_ms, cfg.threshold);
-        let mut s = Session::new(SessionConfig {
-            source_lang: Some("ja".into()), target_lang: "zh-hant".into(),
-            recover_short_turns: recover, ..Default::default()
-        });
-        s.retain_review_audio();
-        let archive = Arc::new(Mutex::new(Archive::new(1, true)));
-        let writer = archive.clone();
-        s.on_commit(move |entry, span| writer.lock().unwrap().commit(1, entry, span));
-        let data = std::fs::read(root.join(format!("{name}.pcm"))).unwrap();
-        let mut pcm: Vec<_> = data.chunks_exact(2)
-            .map(|x| i16::from_le_bytes([x[0], x[1]]) as f32 / 32768.).collect();
-        pcm.resize(pcm.len() + RATE, 0.);
-        let started = Instant::now();
-        let mut events = Vec::new();
-        let mut finals = Vec::new();
-        let mut pos = 0;
-        let mut seen = 0;
-        for chunk in pcm.chunks(160) {
-            archive.lock().unwrap().recording.as_mut().unwrap().append(chunk);
-            pos += chunk.len();
-            gaps.push(chunk);
-            ep.commit(s.committed());
-            ep.push_with_scores(chunk, &mut vad, &mut events, |scores| gaps.push_scores(scores)).unwrap();
-            for ev in events.drain(..) {
-                s.tick(pos - seen);
-                seen = pos;
-                let mut emit = |c: Caption| {
-                    if c.stage == openlysub_core::session::Stage::Final {
-                        assert!(c.speaker.is_none());
-                        let snapshot = archive.lock().unwrap().snapshot(true);
-                        assert_eq!(snapshot.revision, c.id as usize + 1);
-                        assert_eq!(snapshot.playable.last(), Some(&(c.id as usize)));
-                        assert_eq!(snapshot.entries.last().unwrap().translation, c.translation);
-                        finals.push((c.id, pos, started.elapsed().as_millis()));
-                    }
-                };
-                if recover {
-                    if let Some(gap) = gaps.between(&ev) {
-                        s.recover_gap(&gap, &mut asr, &mut mt, &mut emit).unwrap();
-                    }
-                }
-                s.handle(ev, &mut asr, &mut mt, &mut emit).unwrap();
+        let variants: &[(bool, bool)] = if name == "animation" && cfg!(feature = "diarize") {
+            &[(true, false), (false, false), (false, true), (true, true)]
+        } else {
+            &[(recover, false)]
+        };
+        for &(recover, speakers) in variants {
+            let mut vad = engine::Silero::load(vad_path.to_str().unwrap()).unwrap();
+            let cfg = preset.endpoint();
+            let mut ep = Endpointer::new(cfg);
+            let mut gaps = GapAudio::new(cfg.max_ms, cfg.threshold);
+            let mut s = Session::new(SessionConfig {
+                source_lang: Some("ja".into()), target_lang: "zh-hant".into(),
+                recover_short_turns: recover, ..Default::default()
+            });
+            #[cfg(feature = "diarize")]
+            if speakers {
+                let bundled = std::env::current_exe().unwrap().parent().unwrap().join("speaker-models");
+                let model = |kind| bundled.join(&reg.models.iter().find(|m| m.kind == kind).unwrap().file);
+                s.embedder = Some(Box::new(engine::Voice::load(&model(Kind::Speaker), 2).unwrap()));
+                s.segmenter = Some(Box::new(engine::Segmentation::load(&model(Kind::Segmentation), 2).unwrap()));
+                s.speaker_commit = true;
             }
+            s.retain_review_audio();
+            let archive = Arc::new(Mutex::new(Archive::new(1, true)));
+            let writer = archive.clone();
+            s.on_commit(move |entry, span| writer.lock().unwrap().commit(1, entry, span));
+            let data = std::fs::read(root.join(format!("{name}.pcm"))).unwrap();
+            let mut pcm: Vec<_> = data.chunks_exact(2)
+                .map(|x| i16::from_le_bytes([x[0], x[1]]) as f32 / 32768.).collect();
+            pcm.resize(pcm.len() + RATE, 0.);
+            let started = Instant::now();
+            let mut events = Vec::new();
+            let mut finals = Vec::new();
+            let mut labelled = 0;
+            let mut score_count = 0;
+            let mut candidates = 0;
+            let mut pos = 0;
+            let mut seen = 0;
+            for chunk in pcm.chunks(160) {
+                archive.lock().unwrap().recording.as_mut().unwrap().append(chunk);
+                pos += chunk.len();
+                gaps.push(chunk);
+                ep.commit(s.committed());
+                ep.push_with_scores(chunk, &mut vad, &mut events, |scores| {
+                    score_count += scores.len();
+                    gaps.push_scores(scores);
+                }).unwrap();
+                for ev in events.drain(..) {
+                    s.tick(pos - seen);
+                    seen = pos;
+                    let mut emit = |c: Caption| {
+                        if c.stage == openlysub_core::session::Stage::Final {
+                            if c.speaker.is_some() {
+                                assert!(speakers);
+                                labelled += 1;
+                            }
+                            let snapshot = archive.lock().unwrap().snapshot(true);
+                            assert_eq!(snapshot.revision, c.id as usize + 1);
+                            assert_eq!(snapshot.playable.last(), Some(&(c.id as usize)));
+                            assert_eq!(snapshot.entries.last().unwrap().translation, c.translation);
+                            finals.push((c.id, pos, started.elapsed().as_millis()));
+                        }
+                    };
+                    if recover {
+                        if let Some(gap) = gaps.between(&ev) {
+                            candidates += 1;
+                            s.recover_gap(&gap, &mut asr, &mut mt, &mut emit).unwrap();
+                        }
+                    }
+                    s.handle(ev, &mut asr, &mut mt, &mut emit).unwrap();
+                }
+            }
+            assert!(!finals.is_empty());
+            assert_eq!(finals.len(), s.entries.len());
+            let spans = s.take_review_audio();
+            assert_eq!(spans.len(), finals.len());
+            let srt = export::to_srt(&s.entries, true);
+            let archived = archive.lock().unwrap().snapshot(true);
+            assert_eq!(srt, export::to_srt(&archived.entries, true));
+            assert_eq!(srt, export::reviewed_srt(&s.entries, &[], true).unwrap());
+            let scored = score_count * openlysub_core::endpoint::FRAME;
+            assert!(scored <= pos && pos - scored < cfg.batch_frames.max(1) * openlysub_core::endpoint::FRAME);
+            println!("GROUP {name} recovery={recover} speakers={speakers} labels={labelled} scores={score_count} gaps={candidates} finals={} elapsed_ms={}", finals.len(), started.elapsed().as_millis());
+            if speakers || (name == "animation" && !recover) { continue; }
+            // Output stays in the caller's private fixture directory.
+            std::fs::write(root.join(format!("{name}.srt")), srt).unwrap();
+            println!("PLAY {name} {}", serde_json::json!({"finals":finals,"ranges":spans}));
         }
-        assert!(!finals.is_empty());
-        assert_eq!(finals.len(), s.entries.len());
-        let spans = s.take_review_audio();
-        assert_eq!(spans.len(), finals.len());
-        let srt = export::to_srt(&s.entries, true);
-        let archived = archive.lock().unwrap().snapshot(true);
-        assert_eq!(srt, export::to_srt(&archived.entries, true));
-        assert_eq!(srt, export::reviewed_srt(&s.entries, &[], true).unwrap());
-        // Output stays in the caller's private fixture directory.
-        std::fs::write(root.join(format!("{name}.srt")), srt).unwrap();
-        println!("PLAY {name} {}", serde_json::json!({"finals":finals,"ranges":spans}));
     }
 }
 

@@ -82,16 +82,18 @@ pub fn downmix_buffers(buffers: &[(usize, &[f32])]) -> Vec<f32> {
 /// Downmix + linear resample to [`RATE`]. Linear interpolation aliases slightly; fine for ASR,
 /// swap for a polyphase filter if WER suffers.
 pub struct Resampler {
-    step: f64,
-    pos: f64,
+    // Phase is in 1/RATE input frames. Floating-point accumulation can emit
+    // a spurious sample at the end of an exact second of 44.1 kHz audio.
+    step: u64,
+    phase: u64,
     prev: f32,
 }
 
 impl Resampler {
     pub fn new(in_rate: usize) -> Self {
         Self {
-            step: in_rate.max(1) as f64 / RATE as f64,
-            pos: 0.0,
+            step: in_rate.max(1) as u64,
+            phase: 0,
             prev: 0.0,
         }
     }
@@ -103,20 +105,21 @@ impl Resampler {
 
     /// Push already downmixed mono frames and return 16 kHz samples.
     pub fn push_mono(&mut self, mono: &[f32]) -> Vec<f32> {
-        let mut out = Vec::with_capacity((mono.len() as f64 / self.step) as usize + 1);
-        while self.pos < mono.len() as f64 {
-            let i = self.pos.floor() as isize;
-            let frac = (self.pos - i as f64) as f32;
+        let end = mono.len() as u64 * RATE as u64;
+        let mut out = Vec::with_capacity(end.div_ceil(self.step) as usize);
+        while self.phase < end {
+            let i = (self.phase / RATE as u64) as usize;
+            let frac = (self.phase % RATE as u64) as f32 / RATE as f32;
             let a = if i == 0 {
                 self.prev
             } else {
-                mono[(i - 1) as usize]
+                mono[i - 1]
             };
-            let b = mono[i as usize];
+            let b = mono[i];
             out.push(a + (b - a) * frac);
-            self.pos += self.step;
+            self.phase += self.step;
         }
-        self.pos -= mono.len() as f64;
+        self.phase -= end;
         if let Some(last) = mono.last() {
             self.prev = *last;
         }
@@ -127,6 +130,26 @@ impl Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resampling_has_one_timeline_for_every_capture_block_size() {
+        for rate in [44_100, 48_000, 22_050, 8_000, RATE] {
+            let pcm: Vec<_> = (0..rate).map(|i| (i % 131) as f32 / 131.0).collect();
+            let expected = Resampler::new(rate).push_mono(&pcm);
+            assert_eq!(expected.len(), RATE, "{rate} Hz");
+            for size in [1, 160, 441, 512, 997] {
+                let mut stream = Resampler::new(rate);
+                let mut start = 0;
+                for block in pcm.chunks(size) {
+                    let out = stream.push_mono(block);
+                    assert_eq!(out, expected[start..start + out.len()], "{rate} Hz, {size}, {start}");
+                    start += out.len();
+                    assert!(stream.push_mono(&[]).is_empty());
+                }
+                assert_eq!(start, RATE);
+            }
+        }
+    }
 
     #[test]
     fn resampler_rate_and_downmix() {

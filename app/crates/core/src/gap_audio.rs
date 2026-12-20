@@ -196,4 +196,16 @@ mod tests {
             assert_eq!(audio.between(&next).is_some(), clears);
         }
     }
+
+    #[test]
+    fn gap_limits_are_inclusive_and_even_rejected_candidates_expire() {
+        for length in [MIN_GAP - 1, MIN_GAP, MIN_GAP + 1, MAX_GAP - 1, MAX_GAP, MAX_GAP + 1] {
+            let mut audio = GapAudio::new(1000, 0.5);
+            audio.push(&vec![0.1; RATE * 5]);
+            audio.between(&Event::Final { start: 0, pcm: vec![0.1; RATE] });
+            let draft = Event::Partial { start: RATE + length, pcm: vec![0.1; FRAME] };
+            assert_eq!(audio.between(&draft).is_some(), (MIN_GAP..=MAX_GAP).contains(&length));
+            assert!(audio.between(&Event::Partial { start: RATE * 2, pcm: vec![] }).is_none());
+        }
+    }
 }

@@ -314,4 +314,72 @@ mod tests {
         assert_eq!(second.as_slice(), &audio[4 * FRAME..8 * FRAME]);
         assert_eq!(third.as_slice(), &audio[7 * FRAME..11 * FRAME]);
     }
+
+    #[test]
+    fn fixed_scores_preserve_every_event_and_sample_across_blocks() {
+        // 32 ms frames. The first burst is too short, the next two straddle
+        // the minimum. Loud background with low scores is still silence.
+        let mut scores = Vec::new();
+        for voiced in [2, 3, 4, 25] {
+            scores.extend(vec![0.8; voiced]);
+            scores.extend([0.1; 4]);
+        }
+        scores.extend([0.1; 2]);
+        let pcm: Vec<_> = (0..scores.len() * FRAME + 13).map(|i| (i % 83) as f32 / 83.0).collect();
+        let mut reference = None;
+        for batch_frames in [1, 2, 4] {
+            for size in [1, 160, 511, 512, 1500, pcm.len()] {
+                let mut ep = Endpointer::new(EndpointConfig {
+                    silence_ms: 96, min_speech_ms: 96, post_roll_ms: 32,
+                    partial_every_ms: 128, max_ms: 256, max_overlap_ms: 64,
+                    batch_frames, ..no_pre()
+                });
+                let mut vad = Script(scores.clone());
+                let mut observed = Vec::new();
+                let mut events = Vec::new();
+                // Align only the last batch. No artificial flush at stream end.
+                for block in pcm[..48 * FRAME].chunks(size).chain([&pcm[48 * FRAME..]]) {
+                    ep.push_with_scores(block, &mut vad, &mut events, |p| observed.extend_from_slice(p)).unwrap();
+                }
+                assert_eq!(observed, scores);
+                assert_eq!(ep.pending.len(), 13);
+                let timeline: Vec<_> = events.iter().map(|ev| {
+                    let start = ev.start();
+                    let end = start + ev.pcm().len();
+                    assert_eq!(ev.pcm(), &pcm[start..end]);
+                    let kind = match ev {
+                        Event::Final { .. } => "F",
+                        Event::Partial { .. } => "P",
+                        Event::Split { overlap, .. } => { assert_eq!(*overlap, 2 * FRAME); "S" }
+                    };
+                    (kind, start, end)
+                }).collect();
+                assert_eq!(timeline[0], ("P", 6 * FRAME, 10 * FRAME));
+                assert_eq!(timeline[1], ("F", 6 * FRAME, 10 * FRAME));
+                assert_eq!(timeline.iter().filter(|e| e.0 == "S").count(), 3);
+                if let Some(expected) = &reference {
+                    assert_eq!(&timeline, expected);
+                } else {
+                    println!("FIXED scores={scores:?} events={timeline:?}");
+                    reference = Some(timeline);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_score_counts_cannot_advance_the_timeline() {
+        struct Wrong(usize);
+        impl Vad for Wrong {
+            fn probs(&mut self, _: &[f32]) -> Result<Vec<f32>, String> { Ok(vec![1.0; self.0]) }
+        }
+        for count in [3, 5] {
+            let mut ep = Endpointer::new(no_pre());
+            let mut events = Vec::new();
+            assert!(ep.push_with_scores(&[0.1; FRAME * 4], &mut Wrong(count), &mut events,
+                |_| panic!("invalid batch published")).is_err());
+            assert!(events.is_empty());
+            assert_eq!(ep.pos, 0);
+        }
+    }
 }
