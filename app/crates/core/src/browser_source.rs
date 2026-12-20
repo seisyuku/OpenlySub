@@ -5,7 +5,7 @@
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 /// A file the server answers with: request path, content type, body.
@@ -18,14 +18,27 @@ const IO_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub struct Hub {
     clients: Mutex<Subscribers>,
-    /// The last settings sent, repeated to every new client so it can style itself at once.
-    settings: Mutex<String>,
+}
+
+struct Client {
+    owner: Arc<AtomicBool>,
+    queue: mpsc::SyncSender<Arc<str>>,
 }
 
 #[derive(Default)]
 struct Subscribers {
-    streams: Vec<TcpStream>,
+    streams: Vec<Client>,
     session: Option<u64>,
+    settings: String,
+    preview: bool,
+}
+
+impl Subscribers {
+    fn broadcast(&mut self, event: &str, json: &str) {
+        let msg: Arc<str> = frame(event, json).into();
+        // Bound latency and memory. EventSource reconnects after a slow writer falls behind.
+        self.streams.retain(|c| !c.owner.load(Ordering::Acquire) && c.queue.try_send(msg.clone()).is_ok());
+    }
 }
 
 fn frame(event: &str, json: &str) -> String {
@@ -36,21 +49,21 @@ impl Hub {
     /// Sends one event to every client and forgets the clients that have gone away.
     /// `json` must be a single line, which is what serde_json writes.
     pub fn send(&self, event: &str, json: &str) {
-        let msg = frame(event, json);
-        self.clients.lock().unwrap().streams.retain_mut(|c| c.write_all(msg.as_bytes()).is_ok());
+        let mut clients = self.clients.lock().unwrap();
+        if event == "overlay-preview" { clients.preview = json == "true"; }
+        clients.broadcast(event, json);
     }
 
-    /// Serialize the boundary with new handshakes. Never replay old captions.
     pub fn reset_session(&self, id: u64) {
         let mut clients = self.clients.lock().unwrap();
         clients.session = Some(id);
-        let reset = frame("session-reset", &id.to_string());
-        clients.streams.retain_mut(|c| c.write_all(reset.as_bytes()).is_ok());
+        clients.broadcast("session-reset", &id.to_string());
     }
 
     pub fn set_settings(&self, json: String) {
-        self.send("settings", &json);
-        *self.settings.lock().unwrap() = json;
+        let mut clients = self.clients.lock().unwrap();
+        clients.broadcast("settings", &json);
+        clients.settings = json;
     }
 }
 
@@ -87,17 +100,17 @@ pub fn serve(port: u16, files: &'static [File], hub: Arc<Hub>) -> io::Result<Ser
                 break;
             }
             if let Ok(stream) = stream {
-                let _ = handle(stream, addr.port(), files, &hub);
+                let _ = handle(stream, addr.port(), files, &hub, &stopped);
             }
         }
         // Close the port before the streams, so nothing can connect once they have ended.
         drop(listener);
-        hub.clients.lock().unwrap().streams.clear();
+        hub.clients.lock().unwrap().streams.retain(|c| !Arc::ptr_eq(&c.owner, &stopped));
     });
     Ok(Server { addr, stop })
 }
 
-fn handle(mut stream: TcpStream, port: u16, files: &[File], hub: &Hub) -> io::Result<()> {
+fn handle(mut stream: TcpStream, port: u16, files: &[File], hub: &Hub, owner: &Arc<AtomicBool>) -> io::Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut buf = [0u8; 4096];
@@ -126,12 +139,20 @@ fn handle(mut stream: TcpStream, port: u16, files: &[File], hub: &Hub) -> io::Re
         // The client list is locked from before the settings are read until the client is added,
         // so a settings change in between cannot be missed.
         let mut clients = hub.clients.lock().unwrap();
-        let hello = frame("settings", &hub.settings.lock().unwrap());
-        stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n{hello}").as_bytes())?;
-        if let Some(id) = clients.session {
-            stream.write_all(frame("session-reset", &id.to_string()).as_bytes())?;
-        }
-        clients.streams.push(stream);
+        if owner.load(Ordering::Acquire) { return Ok(()); }
+        let mut hello = frame("settings", &clients.settings);
+        if let Some(id) = clients.session { hello += &frame("session-reset", &id.to_string()); }
+        if clients.preview { hello += &frame("overlay-preview", "true"); }
+        let (queue, rx) = mpsc::sync_channel::<Arc<str>>(128);
+        let stopped = owner.clone();
+        std::thread::Builder::new().name("subtitle-writer".into()).spawn(move || {
+            let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n{hello}");
+            if stream.write_all(headers.as_bytes()).is_err() { return; }
+            for msg in rx {
+                if stopped.load(Ordering::Acquire) || stream.write_all(msg.as_bytes()).is_err() { break; }
+            }
+        })?;
+        clients.streams.push(Client { owner: owner.clone(), queue });
         return Ok(());
     }
     match files.iter().find(|f| f.0 == path) {
@@ -176,6 +197,40 @@ mod tests {
             out.push_str(&String::from_utf8_lossy(&buf[..n]));
         }
         out
+    }
+
+    #[test]
+    fn changing_ports_does_not_disconnect_the_new_subscribers() {
+        let hub = Arc::new(Hub::default());
+        hub.set_settings("1".into());
+        let old = serve(0, FILES, hub.clone()).unwrap();
+        let connect = |s: &Server| request(s.port(), "/events", &format!("localhost:{}", s.port()));
+        let mut first = connect(&old);
+        read_until(&mut first, "data: 1");
+        assert!(serve(old.port(), FILES, hub.clone()).is_err());
+        hub.set_settings("2".into());
+        read_until(&mut first, "data: 2");
+        let new = serve(0, FILES, hub.clone()).unwrap();
+        let mut second = connect(&new);
+        read_until(&mut second, "data: 2");
+        drop(old);
+        assert_eq!(body(first), "");
+        hub.set_settings("3".into());
+        read_until(&mut second, "data: 3");
+    }
+
+    #[test]
+    fn a_full_client_queue_cannot_delay_another_subscriber() {
+        let mut clients = Subscribers::default();
+        let (slow, _unread) = mpsc::sync_channel(1);
+        let (fast, rx) = mpsc::sync_channel(2);
+        for queue in [slow, fast] {
+            clients.streams.push(Client { owner: Arc::new(AtomicBool::new(false)), queue });
+        }
+        clients.broadcast("caption", "1");
+        clients.broadcast("caption", "2");
+        assert_eq!(clients.streams.len(), 1);
+        assert_eq!(rx.try_iter().count(), 2);
     }
 
     #[test]

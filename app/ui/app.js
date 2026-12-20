@@ -554,12 +554,22 @@ function render() {
  * so font size, font, background opacity and the other appearance settings can be checked live.
  * Real subtitles win: the overlay ignores the preview once a caption arrives.
  */
-let previewOn = false;
-function syncPreview() {
+let previewOn = false, previewPending = false;
+async function syncPreview() {
   const on = !!snap && snap.terms_accepted && page === "overlay" && !snap.running;
-  if (on === previewOn) return;
-  previewOn = on;
-  invoke("set_overlay_preview", { on }).catch(() => {});
+  if (previewPending || on === previewOn) return;
+  previewPending = true;
+  try {
+    await invoke("set_overlay_preview", { on });
+    previewOn = on;
+  } catch (error) {
+    toast(errText(error), "error");
+    return;
+  } finally {
+    previewPending = false;
+  }
+  // The user may have navigated while the command was in flight.
+  if (snap) syncPreview();
 }
 
 async function loadTerms() {

@@ -28,6 +28,21 @@ handlers['overlay-hidden']({payload:3});
 assert.equal(visible(),'');
 console.log('J1-J3 generation, terminal stage, revision and late hidden OK');
 async function main(){
+ const previewEnv = base();
+ let attempts = 0;
+ previewEnv.window.__TAURI__.core.invoke = cmd => {
+   if (cmd !== "set_overlay_preview") return new Promise(()=>{});
+   return ++attempts === 1 ? Promise.reject("mock") : Promise.resolve();
+ };
+ const preview = vm.createContext(previewEnv);
+ run(preview,src('app'));
+ run(preview,'toast=()=>{};snap={terms_accepted:true,running:false};page="overlay"');
+ await run(preview,'syncPreview()');
+ assert.equal(run(preview,'previewOn'),false);
+ await run(preview,'syncPreview()');
+ assert.equal(attempts,2);
+ assert.equal(run(preview,'previewOn'),true);
+ console.log("J5 preview retries after a failed show");
  const waiting=[];
  const env=base();env.window.__TAURI__.core.invoke=(cmd)=>new Promise(r=>{if(cmd==='history_snapshot' || cmd==='history_review_audio')waiting.push(r)});
  const app=vm.createContext(env);run(app,src('app'));

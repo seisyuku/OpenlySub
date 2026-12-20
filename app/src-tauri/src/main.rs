@@ -10,6 +10,8 @@ mod profile;
 mod single_instance;
 mod speech_asr;
 mod update;
+mod visibility;
+use visibility::{Intent, Visibility};
 
 use capture::Source;
 use openlysub_core::cache::HardwareCache;
@@ -287,20 +289,11 @@ struct App {
     model_files: Mutex<()>,
     history: Arc<Mutex<Archive>>,
     review_audio_next: AtomicBool,
-    /// Transient: the overlay starts hidden and is not persisted across launches.
-    overlay_visible: AtomicBool,
-    /// Serializes visibility changes so concurrent toggles apply in order.
-    overlay_switch: Mutex<()>,
+    overlay: Mutex<Visibility>,
     /// Tray item whose check state mirrors `overlay_visible`.
     overlay_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     /// Bumped on every start; lets a stale session skip hiding a newer one.
     session_seq: Arc<AtomicU64>,
-    /// True while the appearance settings preview a sample caption in the overlay.
-    overlay_preview: AtomicBool,
-    /// Overlay visibility to restore when the preview ends (running or manually shown).
-    preview_prev_visible: AtomicBool,
-    /// A stopped session is waiting out its grace period before hiding the overlay.
-    overlay_hide_pending: AtomicBool,
     /// Where tauri.conf.json put the overlay at launch (desktop units), before a saved position was applied.
     overlay_default_position: Mutex<Option<(f64, f64)>>,
     /// Set once the saved position and size were applied at launch. The window reports moves and resizes while it
@@ -325,15 +318,13 @@ const SOURCE_FILES: &[browser_source::File] = &[
 /// Starts, moves or stops the browser source server to match the settings, and sends it the appearance.
 /// Only the overlay's own settings leave the app: the rest (folders, glossary) is not its business.
 fn sync_browser_source(st: &App, s: &Settings) -> Result<(), String> {
-    st.source_hub.set_settings(serde_json::json!({ "overlay": s.overlay, "ui_lang": s.ui_lang }).to_string());
     let mut server = st.source_server.lock().unwrap();
     if !s.browser_source {
         *server = None;
     } else if server.as_ref().map(browser_source::Server::port) != Some(s.browser_source_port) {
-        // Close the old port first: the new one may be the same after a failed start.
-        *server = None;
         *server = Some(browser_source::serve(s.browser_source_port, SOURCE_FILES, st.source_hub.clone()).map_err(|e| format!("Browser source: 127.0.0.1:{}: {e}", s.browser_source_port))?);
     }
+    st.source_hub.set_settings(serde_json::json!({ "overlay": s.overlay, "ui_lang": s.ui_lang }).to_string());
     Ok(())
 }
 
@@ -422,7 +413,7 @@ fn snapshot(app: AppHandle, st: State<App>) -> Result<Snapshot, String> {
         phase,
         session_id: st.session_seq.load(Ordering::SeqCst),
         review_audio_next: st.review_audio_next.load(Ordering::Relaxed),
-        overlay_visible: st.overlay_visible.load(Ordering::Relaxed),
+        overlay_visible: st.overlay.lock().unwrap().visible,
         terms_accepted: terms_accepted(&app),
         updates_enabled: update::release_repository().is_some(),
         settings,
@@ -730,7 +721,7 @@ fn finish_session(app: &AppHandle, ticket: &Ticket, result: Result<(), String>) 
     let phase = {
         let mut control = st.running.lock().unwrap();
         if !control.finish(ticket, result.is_err()) { return; }
-        if displayed { st.overlay_hide_pending.store(true, Ordering::SeqCst); }
+        if displayed { st.overlay.lock().unwrap().stopped(ticket.id, Instant::now()); }
         control.phase()
     };
     if let Err(err) = result { report(app, err); }
@@ -740,7 +731,7 @@ fn finish_session(app: &AppHandle, ticket: &Ticket, result: Result<(), String>) 
         let hide_app = app.clone();
         let id = ticket.id;
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::thread::sleep(visibility::GRACE);
             hide_overlay_if_session(&hide_app, id);
         });
     }
@@ -786,10 +777,9 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings) -> Result<(), Stri
     st.session_seq.store(session_id, Ordering::SeqCst);
     *st.history.lock().unwrap() = Archive::new(session_id, retain_audio);
     drop(control);
-    st.overlay_hide_pending.store(false, Ordering::SeqCst);
     let _ = app.emit("session-reset", session_id);
     st.source_hub.reset_session(session_id);
-    set_overlay_visible(app, true);
+    if let Err(e) = set_visibility(app, Intent::Start) { report(app, e); }
     let _ = app.emit("running", true);
     let capture_review = retain_audio.then(|| st.history.clone());
     let producer = move || -> Result<(), String> {
@@ -998,28 +988,27 @@ fn save_log(app: AppHandle, path: PathBuf) -> Result<(), String> {
 
 /// The single entry point for overlay visibility: window, tray check state, overlay
 /// webview and the settings UI all stay in sync.
-fn set_overlay_visible(app: &AppHandle, show: bool) {
-    {
-        let st = app.state::<App>();
-        let _switch = st.overlay_switch.lock().unwrap();
-        apply_overlay_visible(app, show);
+fn set_visibility(app: &AppHandle, intent: Intent) -> Result<(), String> {
+    let st = app.state::<App>();
+    let show = {
+        let mut state = st.overlay.lock().unwrap();
+        state.transition(intent, |visible| {
+            let w = app.get_webview_window("overlay").ok_or("overlay window not found")?;
+            if visible { w.show() } else { w.hide() }.map_err(|e| e.to_string())
+        })?;
+        state.visible
+    };
+    if !show {
+        let _ = app.emit_to("overlay", "overlay-hidden", st.session_seq.load(Ordering::SeqCst));
     }
-    sync_overlay_check(app);
+    let _ = app.emit("overlay-visible", show);
+    let item = st.overlay_item.lock().unwrap().clone();
+    if let Some(item) = item { let _ = item.set_checked(show); }
+    Ok(())
 }
 
 fn toggle_overlay(app: &AppHandle) {
-    let st = app.state::<App>();
-    let show = {
-        let _switch = st.overlay_switch.lock().unwrap();
-        let show = !st.overlay_visible.load(Ordering::SeqCst);
-        apply_overlay_visible(app, show);
-        show
-    };
-    sync_overlay_check(app);
-    // A manual toggle during the preview decides what stays visible afterwards.
-    if st.overlay_preview.load(Ordering::SeqCst) {
-        st.preview_prev_visible.store(show, Ordering::SeqCst);
-    }
+    if let Err(e) = set_visibility(app, Intent::Manual(None)) { report(app, e); }
 }
 
 /// Brings the settings window to the front, for the tray menu and for a click on the Dock icon.
@@ -1034,52 +1023,10 @@ fn show_settings(app: &AppHandle) {
 /// Hides the overlay only if `session_id` is still the current session, so a stop that
 /// overlaps a quick restart does not hide the new session's overlay.
 fn hide_overlay_if_session(app: &AppHandle, session_id: u64) {
-    {
-        let st = app.state::<App>();
-        let _switch = st.overlay_switch.lock().unwrap();
-        if st.session_seq.load(Ordering::SeqCst) != session_id {
-            return;
+    if app.state::<App>().session_seq.load(Ordering::SeqCst) == session_id {
+        if let Err(e) = set_visibility(app, Intent::Expire(session_id, Instant::now())) {
+            report(app, e);
         }
-        st.overlay_hide_pending.store(false, Ordering::SeqCst);
-        // Keep the overlay up while the appearance settings preview a sample caption; the
-        // preview restores the visibility when it ends.
-        if st.overlay_preview.load(Ordering::SeqCst) {
-            return;
-        }
-        apply_overlay_visible(app, false);
-    }
-    sync_overlay_check(app);
-}
-
-/// Window, state and events. Callers must hold `overlay_switch`.
-fn apply_overlay_visible(app: &AppHandle, show: bool) {
-    let st = app.state::<App>();
-    match app.get_webview_window("overlay") {
-        Some(w) => {
-            let res = if show { w.show() } else { w.hide() };
-            if let Err(e) = res {
-                log::warn!("overlay visibility ({show}): {e}");
-            }
-        }
-        None => log::warn!("overlay window not found"),
-    }
-    st.overlay_visible.store(show, Ordering::SeqCst);
-    if !show {
-        // A hidden webview has its timers throttled, so clear captions as it disappears
-        // rather than on the next show (which could discard a caption emitted in between).
-        let _ = app.emit_to("overlay", "overlay-hidden", st.session_seq.load(Ordering::SeqCst));
-    }
-    let _ = app.emit("overlay-visible", show);
-}
-
-/// `set_checked` blocks on the main thread, so it must run after `overlay_switch` is released
-/// to keep a tray click and a hotkey press from deadlocking.
-fn sync_overlay_check(app: &AppHandle) {
-    let st = app.state::<App>();
-    let show = st.overlay_visible.load(Ordering::SeqCst);
-    let item = st.overlay_item.lock().unwrap().clone();
-    if let Some(item) = item {
-        let _ = item.set_checked(show);
     }
 }
 
@@ -1483,42 +1430,17 @@ fn centered(size: (f64, f64), d: &Display) -> (f64, f64) {
 
 /// Show or hide the overlay window from the settings UI.
 #[tauri::command]
-fn show_overlay(app: AppHandle, st: State<App>, show: bool) {
-    set_overlay_visible(&app, show);
-    // A manual toggle during the preview decides what stays visible afterwards.
-    if st.overlay_preview.load(Ordering::SeqCst) {
-        st.preview_prev_visible.store(show, Ordering::SeqCst);
-    }
+fn show_overlay(app: AppHandle, show: bool) -> Result<(), String> {
+    set_visibility(&app, Intent::Manual(Some(show)))
 }
 
-/// Show a sample caption in the overlay while the appearance settings are open, so font size,
-/// font, opacity and the like can be checked even when translation is stopped and there is no text.
-/// The overlay window is shown for the preview (it is normally hidden when stopped) and the
-/// previous visibility is restored when the preview ends.
 #[tauri::command]
-fn set_overlay_preview(app: AppHandle, st: State<App>, on: bool) {
-    if on {
-        if !st.overlay_preview.swap(true, Ordering::SeqCst) {
-            // Remember what to restore. A visibility that a just-stopped session would have
-            // hidden after its grace period does not count as manually shown.
-            let visible = st.overlay_visible.load(Ordering::SeqCst);
-            let hiding = st.overlay_hide_pending.load(Ordering::SeqCst);
-            st.preview_prev_visible
-                .store(visible && !hiding, Ordering::SeqCst);
-        }
-        set_overlay_visible(&app, true);
-        let _ = app.emit_to("overlay", "overlay-preview", true);
-        st.source_hub.send("overlay-preview", "true");
-    } else {
-        st.overlay_preview.store(false, Ordering::SeqCst);
-        let _ = app.emit_to("overlay", "overlay-preview", false);
-        st.source_hub.send("overlay-preview", "false");
-        let running = st.running.lock().unwrap().active();
-        if !running && !st.preview_prev_visible.load(Ordering::SeqCst) {
-            st.overlay_hide_pending.store(false, Ordering::SeqCst);
-            set_overlay_visible(&app, false);
-        }
-    }
+fn set_overlay_preview(app: AppHandle, st: State<App>, on: bool) -> Result<(), String> {
+    let running = st.running.lock().unwrap().active();
+    set_visibility(&app, Intent::Preview(on, running))?;
+    app.emit_to("overlay", "overlay-preview", on).map_err(|e| e.to_string())?;
+    st.source_hub.send("overlay-preview", if on { "true" } else { "false" });
+    Ok(())
 }
 
 /// Opens the log file and routes everything to it: the app's messages, other crates', whisper.cpp's and
