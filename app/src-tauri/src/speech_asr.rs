@@ -193,12 +193,13 @@ impl Worker {
         self.input.send((audio, request)).map_err(|_| "speech.cpp input closed".to_string())?;
         let deadline = Instant::now() + Duration::from_secs(45);
         loop {
-            let reply = self.receive(deadline.saturating_duration_since(Instant::now()))?;
+            let remaining = deadline.checked_duration_since(Instant::now()).ok_or("speech.cpp timeout")?;
+            let reply = self.receive(remaining)?;
             if reply["id"] != "asr" {
                 return Err(protocol_error(&reply));
             }
             match reply["type"].as_str() {
-                Some("end") => return Ok(reply),
+                Some("end") if reply["text"].is_string() => return Ok(reply),
                 Some("progress") => continue,
                 _ => return Err(protocol_error(&reply)),
             }
@@ -239,5 +240,14 @@ mod tests {
         let tokens = json!([{"text":"台","end":0.10},{"text":"灣","end":0.20}]);
         assert_eq!(token_times("台灣", &tokens, RATE).1, [(3,1600), (6,3200)]);
         assert!(token_times("台湾", &tokens, RATE).1.is_empty());
+    }
+}
+
+#[cfg(test)]
+impl Speech {
+    pub(crate) fn simulate_exit(&mut self) {
+        let child = &mut self.worker.as_mut().unwrap().child;
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 }

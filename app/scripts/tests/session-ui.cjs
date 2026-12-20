@@ -50,6 +50,16 @@ async function main(){
  await playing;
  assert.equal(run(app,'reviewPlayback'),null);
  console.log('J4 history order, stale session and cancelled playback OK');
+ run(app,`snap={models_dir:"D",downloaded:[],settings:{selection:{asr:"a",translator:"old",vad:"v"}},
+   registry:{models:[{id:"a",kind:"asr"},{id:"new",kind:"translator"},{id:"v",kind:"vad"}]}}`);
+ assert.equal(run(app,'setupState().ready'),false);
+ assert.equal(run(app,'modelRow("translator","translator")'),"");
+ run(app,'activeDownload={id:"new",dir:"D"}');
+ handlers.download({payload:{id:"a",operation:"old",done:1,total:1}});
+ run(app,'snap.models_dir="E"');
+ handlers.download({payload:{id:"a",operation:"new",done:1,total:1}});
+ assert.equal(run(app,'Object.keys(progress).length'),0);
+ console.log("J7 missing selection and stale progress OK");
  const shell={innerHTML:''};
  env.document.documentElement={};env.document.querySelector=sel=>sel==='#app'?shell:sel==='#page'?{dataset:{},querySelectorAll:()=>[]}:null;
  env.I18N={en:{stop:"STOP",start:"START"}};

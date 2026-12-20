@@ -9,6 +9,7 @@ const { listen } = window.__TAURI__.event;
 const { save: saveDialog, open: openDialog } = window.__TAURI__.dialog;
 
 let snap, page, progress = {}, benchMsg = "", hist = [], termsLang, agreed = false;
+let activeDownload = null;
 let historyReview = null;
 let historySession = 0, historyRevision = 0;
 let refreshId = 0;
@@ -147,6 +148,9 @@ const card = (title, body, extra = "") => `<div class="card" ${extra}>${title ? 
 // --- setup state ---
 function setupState() {
   const sel = snap.settings.selection;
+  if (sel && snap.registry && Object.entries(sel).some(([kind,id]) => model(id)?.kind !== kind)) {
+    return { sel: null, downloadable: [], ready: false };
+  }
   const missing = sel ? [sel.vad, sel.asr, sel.translator].filter((id) => !snap.downloaded.includes(id)) : [];
   return { sel, downloadable: missing, ready: !!sel && missing.length === 0 };
 }
@@ -189,9 +193,10 @@ function modelRow(kind, key) {
   const s = snap.settings.selection;
   const list = snap.registry.models.filter((m) => m.kind === kind);
   const cur = model(s[key]);
+  if (!cur || cur.kind !== kind) return "";
   const options = opts(list.map((m) => [m.id, `${m.label} · ${gb(m.size)}${snap.downloaded.includes(m.id) ? " ✓" : ""}`]), s[key]);
   const have = snap.downloaded.includes(cur.id);
-  const p = progress[cur.id];
+  const p = activeDownload?.dir === snap.models_dir && progress[cur.id];
   const status = have
     ? `<span class="ok">✓ ${t("downloaded")}</span> ${btn("delete", t("delete"), { cls: "small", id: cur.id })}`
     : p
@@ -692,6 +697,11 @@ document.addEventListener("change", (ev) => {
   persist();
 });
 
+function modelKey() {
+  const s = snap.settings;
+  return JSON.stringify([s.models_dir, s.selection, s.asr_device, s.translator_device, s.tier]);
+}
+
 async function act(name, id, el) {
   if (name === "nav") { if (id !== "history") stopReviewPlayback(); page = id; return render(); }
   if (name === "review-open") {
@@ -738,16 +748,26 @@ async function act(name, id, el) {
     return refresh();
   }
   if (name === "detect") {
+    const key = modelKey();
     const d = await invoke("detect");
+    if (key !== modelKey()) return refresh();
     snap.settings.tier = d.tier;
     snap.settings.selection = d.selection;
     await invoke("save_settings", { settings: snap.settings });
     toast(`${t("detected")}: ${t("tier")} ${d.tier}`);
   }
   if (name === "download") {
-    await invoke("download", { ids: setupState().downloadable });
-    progress = {};
-    toast(t("download_done"));
+    const op = { id: crypto.randomUUID(), dir: snap.models_dir };
+    activeDownload = op;
+    try {
+      await invoke("download", { ids: setupState().downloadable, operation: op.id, directory: op.dir });
+      if (snap.models_dir === op.dir) toast(t("download_done"));
+    } finally {
+      activeDownload = null;
+      progress = {};
+      await refresh();
+    }
+    return;
   }
   if (name === "overlay-reset") {
     await invoke("reset_overlay_position");
@@ -765,7 +785,9 @@ async function act(name, id, el) {
     toast(t("appearance_reset"));
   }
   if (name === "bench") {
+    const key = modelKey();
     const b = await invoke("benchmark");
+    if (key !== modelKey()) return refresh();
     benchMsg = `${t("rtf")}: ${b.rtf.toFixed(2)} ${b.rtf < 1 ? "✓" : ""}`;
     if (b.downgraded_to) {
       benchMsg += ` · ${t("downgrade")} → ${b.downgraded_to.tier}`;
@@ -839,6 +861,7 @@ async function runAct(name, id, el) {
 
 listen("download", (e) => {
   const p = e.payload;
+  if (!activeDownload || p.operation !== activeDownload.id || snap?.models_dir !== activeDownload.dir) return;
   // The last chunk is emitted before the checksum and the rename, so a late event can be delivered after a
   // refresh already lists the model as downloaded. Keep that row's "Downloaded" state instead of replacing
   // it with a progress bar that would stay until the next render.

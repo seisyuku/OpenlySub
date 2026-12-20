@@ -188,3 +188,55 @@ fn failed_replace_cleans_pending_file_and_preserves_destination() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn gpu_retry_is_explicit_and_cpu_is_not_retried() {
+    use std::cell::Cell;
+    let attempts = Cell::new(0);
+    let result = with_cpu_retry(true, 999, |gpu, layers| {
+        attempts.set(attempts.get() + 1);
+        if gpu { Err("injected GPU load failure".into()) } else { Ok((gpu, layers)) }
+    });
+    assert_eq!(result.unwrap(), (false, 0));
+    assert_eq!(attempts.get(), 2);
+    let _ = with_cpu_retry(false, 0, |_, _| {
+        attempts.set(attempts.get() + 1);
+        Err::<(), _>("CPU".into())
+    });
+    assert_eq!(attempts.get(), 3);
+}
+
+#[test]
+#[ignore = "requires local 5070, Vulkan and four ASR models"]
+fn gpu_devices() {
+    struct DeviceLog;
+    impl log::Log for DeviceLog {
+        fn enabled(&self, _: &log::Metadata) -> bool { true }
+        fn log(&self, r: &log::Record) {
+            let s = r.args().to_string();
+            if s.contains("device") || s.contains("loaded on") || s.contains("Vulkan") {
+                println!("{s}");
+            }
+        }
+        fn flush(&self) {}
+    }
+    log::set_logger(&DeviceLog).unwrap();
+    log::set_max_level(log::LevelFilter::Info);
+    let root = PathBuf::from(std::env::var_os("OPENLYSUB_SMOKE_ROOT").unwrap());
+    let reg = Registry::parse(include_str!("../../models.json")).unwrap();
+    let path = |id: &str| root.join(&reg.get(id).unwrap().file);
+    let data = std::fs::read(root.join("short.pcm")).unwrap();
+    let pcm: Vec<_> = data.chunks_exact(2).map(|x| i16::from_le_bytes([x[0],x[1]]) as f32 / 32768.).collect();
+    for id in speech_asr::SUPPORTED_ASR {
+        let mut asr = Recognition::load(id, &path(id), &path("silero-vad-v6.2.0"), true, 8).unwrap();
+        let start = Instant::now();
+        assert!(!asr.transcribe(&pcm, Some("ja"), "").unwrap().text.is_empty());
+        println!("GPU {id} decode_ms={}", start.elapsed().as_millis());
+        if let Recognition::Speech(worker) = &mut asr {
+            worker.simulate_exit();
+            assert!(worker.transcribe(&pcm, Some("ja"), "").is_err());
+            assert!(!worker.transcribe(&pcm, Some("ja"), "").unwrap().text.is_empty());
+            println!("worker recovered {id}");
+        }
+    }
+}

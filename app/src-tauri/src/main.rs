@@ -239,6 +239,7 @@ impl Settings {
 /// on every launch.
 #[derive(PartialEq, Eq)]
 struct EngineConfig {
+    files: Vec<(String, String, u64, std::time::SystemTime)>,
     ids: Selection,
     models_dir: PathBuf,
     asr_gpu: bool,
@@ -246,6 +247,7 @@ struct EngineConfig {
 }
 
 struct Engines {
+    effective: (bool, u32),
     cfg: EngineConfig,
     asr: Recognition,
     vad_path: PathBuf,
@@ -282,6 +284,7 @@ struct App {
     settings: Arc<Mutex<Settings>>,
     engines: Arc<Mutex<Option<Engines>>>,
     running: Mutex<Lifecycle>,
+    model_files: Mutex<()>,
     history: Arc<Mutex<Archive>>,
     review_audio_next: AtomicBool,
     /// Transient: the overlay starts hidden and is not persisted across launches.
@@ -541,18 +544,21 @@ fn detect(app: AppHandle) -> Result<Detected, String> {
 }
 
 #[tauri::command]
-async fn download(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+async fn download(app: AppHandle, ids: Vec<String>, operation: Option<String>, directory: Option<PathBuf>) -> Result<(), String> {
     let s = app.state::<App>().settings.lock().unwrap().clone();
     let reg = registry(&app)?;
     let dir = models_dir(&app, &s);
     tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<App>();
+        let _files = st.model_files.try_lock().map_err(|_| "E_SESSION_BUSY")?;
+        if directory.as_ref().is_some_and(|expected| expected != &dir) { return Err("E_SESSION_BUSY".into()); }
         for id in ids {
             let m = reg.get(&id).ok_or(format!("unknown model {id}"))?;
             let mut last = 0;
             download::fetch(m, &dir, &mut |done, total| {
                 if done - last > (1 << 22) || done == total {
                     last = done;
-                    let _ = app.emit("download", serde_json::json!({ "id": id, "done": done, "total": total }));
+                    let _ = app.emit("download", serde_json::json!({ "id": id, "operation": operation, "done": done, "total": total }));
                 }
             })?;
         }
@@ -566,12 +572,16 @@ async fn download(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
 fn delete_model(app: AppHandle, st: State<App>, id: String) -> Result<(), String> {
     let s = st.settings.lock().unwrap().clone();
     let _lease = Maintenance::begin(&st.running)?;
+    let _files = st.model_files.try_lock().map_err(|_| "E_SESSION_BUSY")?;
     let m = registry(&app)?.get(&id).cloned().ok_or("unknown model")?;
     let mut eng = st.engines.lock().unwrap();
-    if eng.as_ref().is_some_and(|e| [&e.cfg.ids.asr, &e.cfg.ids.translator, &e.cfg.ids.vad].contains(&&id)) {
-        *eng = None;
-    }
-    std::fs::remove_file(models_dir(&app, &s).join(m.file)).map_err(|e| e.to_string())
+    let dir = models_dir(&app, &s);
+    let old = if eng.as_ref().is_some_and(|e| e.cfg.models_dir == dir && e.cfg.files.iter().any(|f| f.0 == m.file)) {
+        eng.take()
+    } else { None };
+    drop(eng);
+    drop(old);
+    std::fs::remove_file(dir.join(m.file)).map_err(|e| e.to_string())
 }
 
 /// Whether a GPU can be used: this build needs a GPU backend and the last hardware probe must have
@@ -585,7 +595,17 @@ fn gpu_available(app: &AppHandle) -> bool {
 fn ensure_engines(app: &AppHandle, st: &App, s: &Settings) -> Result<(), String> {
     let sel = s.selection.clone().ok_or("no models selected")?;
     let gpu = gpu_available(app);
+    let _files = st.model_files.try_lock().map_err(|_| "E_SESSION_BUSY")?;
+    let reg = registry(app)?;
+    let dir = models_dir(app, s);
+    let mut files = Vec::new();
+    for id in [&sel.asr, &sel.translator, &sel.vad] {
+        let m = reg.get(id).ok_or_else(|| format!("unknown model {id}"))?;
+        let meta = dir.join(&m.file).metadata().map_err(|_| format!("model {id} not downloaded"))?;
+        files.push((m.file.clone(), m.sha256.clone(), meta.len(), meta.modified().map_err(|e| e.to_string())?));
+    }
     let cfg = EngineConfig {
+        files,
         ids: sel,
         models_dir: models_dir(app, &s),
         asr_gpu: s.asr_device.uses_gpu(gpu),
@@ -595,16 +615,17 @@ fn ensure_engines(app: &AppHandle, st: &App, s: &Settings) -> Result<(), String>
     let mut eng = st.engines.lock().unwrap();
     // Compare the requested config: after a CPU fallback the loaded engines are on the CPU but a
     // machine whose GPU driver is broken must not retry the GPU load on every launch.
-    if eng.as_ref().is_some_and(|e| e.cfg == cfg) {
+    if let Some(cached) = eng.as_ref().filter(|e| e.cfg == cfg) {
+        log::debug!("cached ASR GPU / translator layers: {:?}", cached.effective);
         return Ok(());
     }
     let old = eng.take();
     drop(eng);
     drop(old);
     log::info!("loading models {:?}, asr_gpu {}, gpu_layers {}", cfg.ids, cfg.asr_gpu, cfg.gpu_layers);
-    let (asr, vad_path, mt) = load_engines(app, &cfg)?;
+    let (asr, vad_path, mt, effective) = load_engines(&reg, &cfg)?;
     log::info!("models loaded");
-    *st.engines.lock().unwrap() = Some(Engines { cfg, asr, vad_path, mt });
+    *st.engines.lock().unwrap() = Some(Engines { cfg, asr, vad_path, mt, effective });
     Ok(())
 }
 
@@ -613,8 +634,7 @@ fn ensure_engines(app: &AppHandle, st: &App, s: &Settings) -> Result<(), String>
 /// would otherwise leave the app unable to start translating at all. Both are retried rather than
 /// the one that failed: the first engine may already hold a GPU context on the backend that just
 /// failed, and a half-GPU/half-CPU pair is harder to reason about than the documented CPU setup.
-fn load_engines(app: &AppHandle, cfg: &EngineConfig) -> Result<(Recognition, PathBuf, engine::Plamo), String> {
-    let reg = registry(app)?;
+fn load_engines(reg: &Registry, cfg: &EngineConfig) -> Result<(Recognition, PathBuf, engine::Plamo, (bool, u32)), String> {
     let path = |id: &str, kind: Kind| reg.get(id).filter(|m| m.kind == kind)
         .filter(|m| download::present(&cfg.models_dir.join(&m.file), m.size)).map(|m| cfg.models_dir.join(&m.file)).ok_or(format!("model {id} not downloaded"));
     let (asr, vad, mt) = (path(&cfg.ids.asr, Kind::Asr)?, path(&cfg.ids.vad, Kind::Vad)?, path(&cfg.ids.translator, Kind::Translator)?);
@@ -622,11 +642,15 @@ fn load_engines(app: &AppHandle, cfg: &EngineConfig) -> Result<(Recognition, Pat
     let load = |asr_gpu: bool, gpu_layers: u32| {
         let asr = Recognition::load(&cfg.ids.asr, &asr, &vad, asr_gpu, threads)?;
         let mt = engine::Plamo::load(&mt, gpu_layers, threads)?;
-        Ok::<_, String>((asr, vad.clone(), mt))
+        Ok::<_, String>((asr, vad.clone(), mt, (asr_gpu, gpu_layers)))
     };
-    match load(cfg.asr_gpu, cfg.gpu_layers) {
+    with_cpu_retry(cfg.asr_gpu, cfg.gpu_layers, load)
+}
+
+fn with_cpu_retry<T>(gpu: bool, layers: u32, load: impl Fn(bool, u32) -> Result<T, String>) -> Result<T, String> {
+    match load(gpu, layers) {
         Ok(engines) => Ok(engines),
-        Err(gpu_err) if cfg.asr_gpu || cfg.gpu_layers > 0 => {
+        Err(gpu_err) if gpu || layers > 0 => {
             log::error!("loading the models with the GPU failed ({gpu_err}); retrying on the CPU");
             load(false, 0).map_err(|cpu_err| format!("GPU load failed ({gpu_err}), and the CPU retry failed too ({cpu_err})"))
         }

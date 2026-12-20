@@ -24,6 +24,9 @@ pub fn fetch_file(url: &str, file: &str, size: u64, sha256: &str, dir: &Path, pr
     }
     let part = dir.join(format!("{file}.part"));
     let have = fs::metadata(&part).map(|x| x.len()).unwrap_or(0);
+    if have >= size && have > 0 {
+        return publish(&part, &dst, size, sha256);
+    }
     let client = reqwest::blocking::Client::builder().user_agent("openlysub").timeout(None).build().map_err(|e| e.to_string())?;
     let mut req = client.get(url);
     if have > 0 {
@@ -44,8 +47,14 @@ pub fn fetch_file(url: &str, file: &str, size: u64, sha256: &str, dir: &Path, pr
         progress(done, size);
     }
     drop(f);
+    publish(&part, &dst, size, sha256)
+}
+
+fn publish(part: &Path, dst: &Path, size: u64, sha256: &str) -> Result<(), String> {
+    let file = dst.display();
     // Hash the whole .part (not the stream) so a resumed download is verified end to end.
     let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
     let mut r = fs::File::open(&part).map_err(|e| e.to_string())?;
     loop {
         let n = r.read(&mut buf).map_err(|e| e.to_string())?;
@@ -55,9 +64,37 @@ pub fn fetch_file(url: &str, file: &str, size: u64, sha256: &str, dir: &Path, pr
         h.update(&buf[..n]);
     }
     let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if got != sha256 {
+    let length = r.metadata().map_err(|e| e.to_string())?.len();
+    drop(r);
+    if got != sha256 || length != size {
         let _ = fs::remove_file(&part);
         return Err(format!("{file}: checksum mismatch, deleted partial file"));
     }
     fs::rename(&part, &dst).map_err(|e| e.to_string())
+}
+
+#[test]
+fn interrupted_download_resumes_and_wrong_hash_never_publishes() {
+    use std::net::TcpListener;
+    let root = std::env::temp_dir().join(format!("openlysub-fetch-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let part = root.join("test.part");
+    std::fs::write(&part, b"abc").unwrap();
+    assert!(fetch_file("", "test", 3, "wrong", &root, &mut |_,_| {}).is_err());
+    assert!(!part.exists() && !root.join("test").exists());
+    std::fs::write(&part, b"a").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/test", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        let (mut socket, _) = listener.accept().unwrap();
+        let headers: Vec<_> = BufReader::new(&socket).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+        assert!(headers.iter().any(|l| l.eq_ignore_ascii_case("range: bytes=1-")));
+        socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 2\r\nContent-Range: bytes 1-2/3\r\n\r\nbc").unwrap();
+    });
+    fetch_file(&url, "test", 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", &root, &mut |_,_| {}).unwrap();
+    server.join().unwrap();
+    assert_eq!(std::fs::read(root.join("test")).unwrap(), b"abc");
+    std::fs::remove_file(root.join("test")).unwrap();
+    std::fs::remove_dir(root).unwrap();
 }
