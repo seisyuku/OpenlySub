@@ -1,4 +1,7 @@
 //! Text-only recording. The append-only journal is authoritative. SRT files are replaceable views.
+mod layout;
+mod resume;
+
 use super::{export::{self, Entry}, write_export};
 use serde::{Deserialize, Serialize};
 use std::{fs::{self, File}, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}};
@@ -29,6 +32,23 @@ impl Options {
 struct Header {
     version: u32,
     offset_ms: i64,
+    #[serde(flatten)]
+    layout: Layout,
+}
+
+// Only completed deferred recordings opt into the display rules. Legacy and
+// ordinary journals must keep their original timing even during recovery.
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Layout {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    short_hold: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_anchors: Option<Vec<u64>>,
+}
+
+pub struct Translated {
+    pub rows: Vec<Entry>,
+    display_anchors: Option<Vec<u64>>,
 }
 
 pub struct Recording {
@@ -36,25 +56,30 @@ pub struct Recording {
     options: Options,
     journal: File,
     entries: Vec<Entry>,
+    layout: Layout,
 }
 
 fn io_error(e: std::io::Error) -> String { format!("E_SRT_WRITE|{e}") }
 
 impl Recording {
     pub fn create(options: Options) -> Result<Self, String> {
+        Self::create_with_layout(options, Layout::default())
+    }
+
+    fn create_with_layout(options: Options, layout: Layout) -> Result<Self, String> {
         options.validate()?;
         let dir = options.directory.join(&options.name);
         fs::create_dir(&dir).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists { "E_SRT_EXISTS".into() } else { io_error(e) }
         })?;
-        Self::open(dir, options)
+        Self::open(dir, options, layout)
     }
 
-    fn open(dir: PathBuf, options: Options) -> Result<Self, String> {
+    fn open(dir: PathBuf, options: Options, layout: Layout) -> Result<Self, String> {
         let journal = dir.join(if options.deferred { "source.jsonl" } else { "captions.jsonl" });
         let result = (|| {
             let mut file = File::create_new(&journal)?;
-            let header = Header { version: if options.deferred { 2 } else { 1 }, offset_ms: options.offset_ms };
+            let header = Header { version: if options.deferred { 2 } else { 1 }, offset_ms: options.offset_ms, layout: layout.clone() };
             writeln!(file, "{}", serde_json::to_string(&header)?)?;
             file.sync_data()?;
             Ok::<_, std::io::Error>(file)
@@ -63,7 +88,7 @@ impl Recording {
             let _ = fs::remove_dir(&dir);
             io_error(e)
         })?;
-        Ok(Self { dir, options, journal, entries: Vec::new() })
+        Ok(Self { dir, options, journal, entries: Vec::new(), layout })
     }
 
     pub fn append(&mut self, entry: Entry) -> Result<(), String> {
@@ -81,7 +106,15 @@ impl Recording {
         ] {
             if enabled {
                 let path = self.dir.join(format!("{}{suffix}", self.options.name));
-                write_export(&path, &export::to_srt(&entries, source)).map_err(io_error)?;
+                let display = self.layout.display_anchors.as_deref().filter(|_| !source)
+                    .map(|points| layout::split(&entries, points, self.options.offset_ms));
+                let rows = display.as_deref().unwrap_or(&entries);
+                let body = if self.layout.short_hold {
+                    export::deferred_srt(rows, source)
+                } else {
+                    export::to_srt(rows, source)
+                };
+                write_export(&path, &body).map_err(io_error)?;
             }
         }
         Ok(entries.len())
@@ -92,13 +125,16 @@ impl Recording {
         Ok(self)
     }
 
-    pub fn sources(&self) -> &[Entry] { &self.entries }
-
-    pub fn save_translation(mut self, entries: &[Entry]) -> Result<usize, String> {
+    pub fn save_translation(mut self, translated: Translated) -> Result<usize, String> {
         self.options.deferred = false;
-        let mut output = Self::open(self.dir, self.options)?;
-        for entry in entries { output.append(entry.clone())?; }
-        output.publish()
+        let mut output = Self::open(self.dir, self.options, Layout {
+            short_hold: true,
+            display_anchors: translated.display_anchors,
+        })?;
+        for entry in translated.rows { output.append(entry)?; }
+        let count = output.publish()?;
+        output.clear_progress();
+        Ok(count)
     }
 
     pub fn run(mut self, rx: std::sync::mpsc::Receiver<Entry>, warn: impl Fn(String)) -> Result<usize, String> {
@@ -132,7 +168,7 @@ fn shifted(entries: &[Entry], offset: i64) -> Vec<Entry> {
 
 /// Read only newline-terminated commits. A torn final write is never a subtitle.
 pub fn recover(path: &Path, mut options: Options,
-               translate: impl FnOnce(&[Entry]) -> Result<Vec<Entry>, String>) -> Result<usize, String> {
+               translate: impl FnOnce(&Recording) -> Result<Translated, String>) -> Result<usize, String> {
     options.validate()?;
     let mut reader = BufReader::new(File::open(path).map_err(io_error)?);
     let mut line = String::new();
@@ -150,9 +186,16 @@ pub fn recover(path: &Path, mut options: Options,
         entries.push(entry);
     }
     if entries.is_empty() { return Err("E_SRT_EMPTY".into()); }
-    if header.version == 2 { entries = translate(&entries)?; }
+    if header.version == 2 {
+        // Keep the original recovery source read-only, including its progress file.
+        options.deferred = true;
+        let mut buffer = Recording::create(options)?;
+        for entry in entries { buffer.append(entry)?; }
+        let translated = translate(&buffer)?;
+        return buffer.save_translation(translated);
+    }
     options.deferred = false;
-    let mut output = Recording::create(options)?;
+    let mut output = Recording::create_with_layout(options, header.layout)?;
     for entry in entries { output.append(entry)?; }
     output.publish()
 }
@@ -160,6 +203,38 @@ pub fn recover(path: &Path, mut options: Options,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_deferred_views_extend_short_cues_in_both_formats_and_recovery() {
+        let directory = std::env::temp_dir().join(format!("openlysub-hold-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let opts = |name: &str, deferred| Options { directory: directory.clone(), name: name.into(),
+            offset_ms: 0, translated: true, bilingual: true, deferred };
+        let rows: Vec<_> = [0, 1200].into_iter().map(|a| Entry { start_ms: a, end_ms: a+300,
+            lang: "ja".into(), source: "はい".into(), translation: "Yes".into(),
+            srt_audio_ms: Some([a,a+300]), speaker: None }).collect();
+        for (name, deferred) in [("normal",false),("delayed",true)] {
+            let mut writer = Recording::create(opts(name,deferred)).unwrap();
+            if deferred {
+                File::create_new(writer.dir.join("translation-progress.jsonl")).unwrap();
+                writer.save_translation(Translated { rows: rows.clone(), display_anchors: None }).unwrap();
+            } else {
+                for row in &rows { writer.append(row.clone()).unwrap(); }
+                writer.publish().unwrap();
+            }
+            let path = directory.join(name).join("captions.jsonl");
+            let copy = format!("{name}-copy");
+            recover(&path, opts(&copy,!deferred), |_| panic!("already translated")).unwrap();
+            for suffix in [".srt",".bilingual.srt"] {
+                let read = |n: &str| fs::read_to_string(directory.join(n).join(format!("{n}{suffix}"))).unwrap();
+                let body = read(name);
+                assert_eq!(body, read(&copy));
+                assert!(body.contains(if deferred { "--> 00:00:00,700" } else { "--> 00:00:00,300" }));
+                assert!(body.contains("--> 00:00:01,500"));
+            }
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn a_blocked_srt_does_not_stop_the_journal() {

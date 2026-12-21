@@ -342,7 +342,7 @@ async function saveRecording(recover) {
   if (!Number.isInteger(offset_ms) || Math.abs(offset_ms) > 86400000 || !(srt.translated || srt.bilingual)) {
     throw "E_SRT_OPTIONS";
   }
-  const path = recover && await openDialog({ filters: [{ name: "captions.jsonl", extensions: ["jsonl"] }] });
+  const path = recover && await openDialog({ filters: [{ name: "captions.jsonl / source.jsonl", extensions: ["jsonl"] }] });
   if (recover && !path) return;
   const directory = await openDialog({ directory: true });
   if (!directory) return;

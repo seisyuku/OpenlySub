@@ -250,6 +250,13 @@ struct EngineConfig {
     gpu_layers: u32,
 }
 
+impl EngineConfig {
+    fn translation_key(&self) -> impl serde::Serialize + '_ {
+        // ensure_engines records ASR, translator and VAD in that order.
+        (&self.ids.translator, &self.files[1])
+    }
+}
+
 struct Engines {
     effective: (bool, u32),
     cfg: EngineConfig,
@@ -714,7 +721,7 @@ fn complete_srt(app: AppHandle, st: State<App>, session_id: u64) -> Result<(), S
 
 #[tauri::command]
 async fn recover_srt(app: AppHandle, path: PathBuf, options: recording::Options) -> Result<usize, String> {
-    tauri::async_runtime::spawn_blocking(move || recording::recover(&path, options, |entries| {
+    tauri::async_runtime::spawn_blocking(move || recording::recover(&path, options, |buffer| {
         if !terms_accepted(&app) { return Err("terms not accepted".into()); }
         let state = app.state::<App>();
         let _lease = Maintenance::begin(&state.running)?;
@@ -722,7 +729,7 @@ async fn recover_srt(app: AppHandle, path: PathBuf, options: recording::Options)
         ensure_engines(&app, &state, &settings)?;
         let mut engines = state.engines.lock().unwrap();
         let engine = engines.as_mut().ok_or("models not loaded")?;
-        Session::translate_recording(settings.session, entries, &mut engine.mt, |_, _| {})
+        buffer.translate(Some(&path), settings.session, engine.cfg.translation_key(), &mut engine.mt, |_, _| {})
     }))
         .await.map_err(|e| e.to_string())?
 }
@@ -974,16 +981,16 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
             let (buffer, mut count) = handle.join().map_err(|_| "SRT writer panicked")??;
             if result.is_ok() && ticket.draining() {
                 if let Some(buffer) = buffer {
-                    let rows = Session::translate_recording(s.session, buffer.sources(), &mut engines.mt, |done, total| {
+                    let translated = buffer.translate(None, s.session, engines.cfg.translation_key(), &mut engines.mt, |done, total| {
                         let _ = app.emit("srt-progress", (session_id, done, total));
                     })?;
                     let mut archive = st.history.lock().unwrap();
-                    for entry in &rows {
+                    for entry in &translated.rows {
                         let span = entry.srt_audio_ms.map(|[a,b]| a as usize * 16..b as usize * 16);
                         archive.commit(session_id, entry, span);
                     }
                     drop(archive);
-                    count = buffer.save_translation(&rows)?;
+                    count = buffer.save_translation(translated)?;
                 }
                 if incomplete { return Err("E_SRT_PARTIAL".into()); }
                 if count == 0 { return Err("E_SRT_EMPTY".into()); }

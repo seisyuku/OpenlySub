@@ -33,7 +33,18 @@ fn ts(ms: u64) -> String {
 }
 
 pub fn to_srt(entries: &[Entry], with_source: bool) -> String {
+    render_srt(entries, with_source, false)
+}
+
+/// Only the deferred recording view may use the silence before the next cue.
+pub fn deferred_srt(entries: &[Entry], with_source: bool) -> String {
+    render_srt(entries, with_source, true)
+}
+
+fn render_srt(entries: &[Entry], with_source: bool, deferred: bool) -> String {
     const MAX_TRAILING_MS: u64 = 120;
+    const SHORT_HOLD_MS: u64 = 400;
+    const GAP_MS: u64 = 80;
     let audio_bounds = |entry: &Entry| entry.srt_audio_ms.filter(|&[start, end]| start < end);
     entries
         .iter()
@@ -41,7 +52,7 @@ pub fn to_srt(entries: &[Entry], with_source: bool) -> String {
         .map(|(i, e)| {
             let who = e.speaker.map_or(String::new(), |n| format!("[{}] ", speaker_label(n)));
             let body = if with_source { format!("{who}{}\n{who}{}", e.source, e.translation) } else { format!("{who}{}", e.translation) };
-            let [start, end] = audio_bounds(e)
+            let [start, mut end] = audio_bounds(e)
                 .map_or([e.start_ms, e.end_ms], |[start, end]| {
                     // Preserve a little display time past the audio, without
                     // extending a tail into the next cue or truncating overlapping speech.
@@ -52,6 +63,14 @@ pub fn to_srt(entries: &[Entry], with_source: bool) -> String {
                     });
                     [start, e.end_ms.clamp(end, limit)]
                 });
+            // Apply the extra allowance to the rendered end, including any existing tail.
+            if deferred && end.saturating_sub(start) < 1000 {
+                if let Some(next) = entries.get(i + 1) {
+                    let next_start = audio_bounds(next).map_or(next.start_ms, |[a, _]| a);
+                    let limit = next_start.saturating_sub(GAP_MS).min(start.saturating_add(1000));
+                    end = end.max(end.saturating_add(SHORT_HOLD_MS).min(limit));
+                }
+            }
             format!("{}\n{} --> {}\n{}\n", i + 1, ts(start), ts(end), body)
         })
         .collect::<Vec<_>>()
@@ -131,6 +150,23 @@ mod tests {
             let srt = to_srt(&[entry.clone(), next], false);
             assert!(srt.contains(&format!("00:00:00,400 --> {}", ts(next_start.max(1800)))));
         }
+    }
+
+    #[test]
+    fn deferred_hold_respects_existing_tail_gap_and_last_cue() {
+        let row = Entry { start_ms: 0, end_ms: 800, lang: "ja".into(), source: "はい".into(),
+            translation: "好的".into(), srt_audio_ms: Some([100, 500]), speaker: None };
+        for (next, expected) in [(480,500), (580,580), (670,620), (900,820), (2000,1020)] {
+            let rows = [row.clone(), Entry { srt_audio_ms: Some([next,next+200]), end_ms: next+200, ..row.clone() }];
+            for both in [false, true] {
+                let original = to_srt(&rows, both);
+                let old = ts(next.clamp(500, 620));
+                assert_eq!(deferred_srt(&rows, both), original.replacen(&old, &ts(expected), 1));
+            }
+        }
+        let rows = [Entry { srt_audio_ms: None, ..row.clone() },
+                    Entry { start_ms: 1500, end_ms: 1800, srt_audio_ms: None, ..row }];
+        assert_eq!(deferred_srt(&rows, false), to_srt(&rows, false).replace(&ts(800), &ts(1000)));
     }
 
     #[test]
