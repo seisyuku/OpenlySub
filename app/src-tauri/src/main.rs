@@ -1122,6 +1122,14 @@ fn set_visibility(app: &AppHandle, intent: Intent) -> Result<(), String> {
 }
 
 fn toggle_overlay(app: &AppHandle) {
+    let st = app.state::<App>();
+    if st.running.lock().unwrap().deferred() {
+        // The native check item toggles before the menu callback runs.
+        let item = st.overlay_item.lock().unwrap().clone();
+        if let Some(item) = item { let _ = item.set_checked(false); }
+        report(app, "E_SRT_ACTIVE".into());
+        return;
+    }
     if let Err(e) = set_visibility(app, Intent::Manual(None)) { report(app, e); }
 }
 
@@ -1652,7 +1660,17 @@ fn main() {
         .on_window_event(|w, e| {
             // Closing settings quits the app so the overlay does not linger.
             match e {
-                tauri::WindowEvent::CloseRequested { .. } if w.label() == "main" => w.app_handle().exit(0),
+                tauri::WindowEvent::CloseRequested { api, .. } if w.label() == "main" => {
+                    let app = w.app_handle();
+                    // Preventing process exit alone would lose the export button.
+                    if app.state::<App>().running.lock().unwrap().deferred() {
+                        api.prevent_close();
+                        report(app, "E_SRT_ACTIVE".into());
+                        show_settings(app);
+                    } else {
+                        app.exit(0);
+                    }
+                }
                 tauri::WindowEvent::Moved(p) if w.label() == "overlay" => save_overlay_geometry(w, Some(*p)),
                 tauri::WindowEvent::Resized(_) if w.label() == "overlay" => save_overlay_geometry(w, None),
                 _ => {}
