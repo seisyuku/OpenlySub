@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="248" viewBox="0 0 1000 248" role="img">
+<title>作品詞彙表套用示意，將センシ譯為先西</title>
+<style>text{font-family:"Segoe UI","Microsoft JhengHei","PingFang TC","Noto Sans CJK TC",sans-serif;fill:#f7faff;font-size:23px}.muted{fill:#bacbe2;font-size:20px}.mint{fill:#8cf0d2;font-weight:700}.big{font-size:33px;font-weight:700}.small{font-size:18px}.ink{fill:#102537;font-weight:bold}</style>
+<rect width="1000" height="248" rx="20" fill="#111d30"/>
+<rect x="24" y="24" width="338" height="200" rx="14" fill="#20314a"/>
+<text x="50" y="69" class="mint" text-anchor="start">作品詞彙表</text>
+<rect x="48" y="89" width="290" height="112" rx="8" fill="#111d30"/>
+<text x="65" y="132" class="" text-anchor="start">センシ=先西</text>
+<text x="65" y="175" class="" text-anchor="start">ライオス=萊歐斯</text>
+<path d="M383 124H459m-16-16 16 16-16 16" stroke="#8cf0d2" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="490" y="69" class="muted" text-anchor="start">套用至翻譯後的字幕示例</text>
+<text x="490" y="123" class="" text-anchor="start">センシ、朝ごはんは何？</text>
+<text x="490" y="181" class="big" text-anchor="start"><tspan class="mint">先西</tspan>，早餐吃什麼？</text>
+</svg>

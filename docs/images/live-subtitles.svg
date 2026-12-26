@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="408" viewBox="0 0 1000 408" role="img">
+<title>系統音訊轉成日文與繁體中文雙語字幕</title>
+<style>text{font-family:"Segoe UI","Microsoft JhengHei","PingFang TC","Noto Sans CJK TC",sans-serif;fill:#f7faff;font-size:23px}.muted{fill:#bacbe2;font-size:20px}.mint{fill:#8cf0d2;font-weight:700}.big{font-size:33px;font-weight:700}.small{font-size:18px}.ink{fill:#102537;font-weight:bold}</style>
+<rect width="1000" height="408" rx="20" fill="#111d30"/>
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#5566ac"/><stop offset=".45" stop-color="#ec9c96"/><stop offset=".66" stop-color="#ffdb9c"/><stop offset="1" stop-color="#426a90"/></linearGradient>
+<clipPath id="view"><rect x="318" y="24" width="658" height="360" rx="14"/></clipPath>
+</defs>
+<text x="38" y="62" class="mint" text-anchor="start">即時翻譯</text>
+<text x="38" y="119" class="" text-anchor="start">系統音訊</text>
+<text x="38" y="160" class="muted" text-anchor="start">日本語 → 中文（繁體）</text>
+<g stroke="#85ebcb" stroke-width="4" stroke-linecap="round"><path d="M49 239v10"/><path d="M56 234v20"/><path d="M63 228v32"/><path d="M70 218v52"/><path d="M77 229v30"/><path d="M84 238v12"/><path d="M91 231v26"/><path d="M98 223v42"/><path d="M105 211v66"/><path d="M112 225v38"/><path d="M119 237v14"/><path d="M126 240v8"/><path d="M133 236v16"/><path d="M140 232v24"/><path d="M147 221v46"/><path d="M154 229v30"/><path d="M161 234v20"/><path d="M168 226v36"/><path d="M175 218v52"/><path d="M182 216v56"/><path d="M189 230v28"/><path d="M196 235v18"/><path d="M203 239v10"/><path d="M210 233v22"/><path d="M217 224v40"/><path d="M224 212v64"/><path d="M231 221v46"/><path d="M238 230v28"/><path d="M245 238v12"/><path d="M252 235v18"/><path d="M259 240v8"/></g>
+<path d="M39 307H274" stroke="#36465e"/>
+<text x="38" y="357" class="" text-anchor="start">疊加字幕</text><rect x="206" y="334" width="62" height="30" rx="15" fill="#80e5c9"/><circle cx="252" cy="349" r="11" fill="#12314a"/>
+<g clip-path="url(#view)">
+<rect x="318" y="24" width="658" height="360" fill="url(#sky)"/>
+<circle cx="765" cy="170" r="56" fill="#ffe6af" opacity=".22"/><circle cx="765" cy="170" r="40" fill="#fff4ca"/>
+<path fill="#7b7093" d="M318 145L429 119L490 150L553 134L691 203L841 197L976 128V236H318Z"/>
+<path fill="#444e78" d="M318 149L424 168L462 189L525 178L633 218H318ZM976 151L889 185L852 180L788 219H976Z"/>
+<path fill="#516d92" d="M318 214H976V384H318Z"/>
+<path fill="#edafa1" d="M318 214H976L827 219L725 225L845 230L708 237L798 245L318 222Z"/>
+<path stroke="#ffdaaa" stroke-width="3" d="M710 219h100m-75 8h55m-80 7h87m-109 9h47m33 7h55m-99 8h45"/>
+<path fill="#253758" d="M318 209l75 16 39 16 44 4 63 29 120 31 170-45 147-31v155H318Z"/>
+<path stroke="#1c2846" stroke-width="8" d="M430 72v231m-32-205h64m-58 22h52M895 166v126m-20-106h41"/>
+<path stroke="#25314b" stroke-width="2" fill="none" d="M318 62L430 97Q677 195 895 185L976 172M318 85L430 120Q677 219 895 202L976 192"/>
+<path stroke="#101d34" stroke-width="8" d="M318 288H976M318 315H976M372 288v96m132-96v96m132-96v96m132-96v96m132-96v96"/>
+<rect x="473" y="263" width="348" height="99" rx="13" fill="#091121" opacity=".9"/>
+<text x="647" y="298" class="" text-anchor="middle">もうすぐ海が見えるよ。</text>
+<text x="647" y="341" class="big" text-anchor="middle">快要看到海了。</text>
+</g>
+</svg>

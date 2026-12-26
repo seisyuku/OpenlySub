@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="290" viewBox="0 0 1000 290" role="img">
+<title>錄製時間校準示例，字幕晚了三秒，整份字幕往前移三秒</title>
+<style>text{font-family:"Segoe UI","Microsoft JhengHei","PingFang TC","Noto Sans CJK TC",sans-serif;fill:#f7faff;font-size:23px}.muted{fill:#bacbe2;font-size:20px}.mint{fill:#8cf0d2;font-weight:700}.big{font-size:33px;font-weight:700}.small{font-size:18px}.ink{fill:#102537;font-weight:bold}</style>
+<rect width="1000" height="290" rx="20" fill="#111d30"/>
+<text x="35" y="52" class="mint" text-anchor="start">校準 SRT 時間</text>
+<text x="961" y="52" class="muted" text-anchor="end">例：字幕晚了 3 秒，整份往前移 3 秒</text>
+<path d="M212 108V265" stroke="#32435d"/><text x="212" y="95" class="muted small" text-anchor="middle">00:10</text>
+<path d="M290 108V265" stroke="#32435d"/><text x="290" y="95" class="muted small" text-anchor="middle">00:11</text>
+<path d="M368 108V265" stroke="#32435d"/><text x="368" y="95" class="muted small" text-anchor="middle">00:12</text>
+<path d="M446 108V265" stroke="#32435d"/><text x="446" y="95" class="muted small" text-anchor="middle">00:13</text>
+<path d="M524 108V265" stroke="#32435d"/><text x="524" y="95" class="muted small" text-anchor="middle">00:14</text>
+<path d="M602 108V265" stroke="#32435d"/><text x="602" y="95" class="muted small" text-anchor="middle">00:15</text>
+<path d="M680 108V265" stroke="#32435d"/><text x="680" y="95" class="muted small" text-anchor="middle">00:16</text>
+<path d="M758 108V265" stroke="#32435d"/><text x="758" y="95" class="muted small" text-anchor="middle">00:17</text>
+<path d="M836 108V265" stroke="#32435d"/><text x="836" y="95" class="muted small" text-anchor="middle">00:18</text>
+<path d="M914 108V265" stroke="#32435d"/><text x="914" y="95" class="muted small" text-anchor="middle">00:19</text>
+<text x="35" y="154" class="" text-anchor="start">原始字幕</text>
+<text x="35" y="243" class="" text-anchor="start">校準後</text>
+<g transform="translate(446 117)">
+<rect width="208" height="54" rx="9" fill="#41597d"/>
+<rect x="234" width="233" height="54" rx="9" fill="#41597d"/>
+<text x="104" y="35" class="" text-anchor="middle">看到海了！</text><text x="350" y="35" class="" text-anchor="middle">就在前面。</text>
+</g>
+<g transform="translate(212 206)">
+<rect width="208" height="54" rx="9" fill="#8cf0d2"/>
+<rect x="234" width="233" height="54" rx="9" fill="#8cf0d2"/>
+<text x="104" y="35" class="ink" text-anchor="middle">看到海了！</text><text x="350" y="35" class="ink" text-anchor="middle">就在前面。</text>
+</g>
+<path d="M446 186H212l10-9m-10 9 10 9" fill="none" stroke="#8cf0d2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
