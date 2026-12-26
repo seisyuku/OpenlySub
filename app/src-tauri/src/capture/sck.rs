@@ -18,7 +18,7 @@ use screencapturekit::error::{SCError, SCStreamErrorCode};
 use screencapturekit::prelude::*;
 use screencapturekit::utils::completion::is_timeout_error;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use super::AudioTx;
 use std::sync::{Arc, Mutex};
 
 /// Screen Recording permission is missing or was declined.
@@ -48,7 +48,7 @@ pub fn apps() -> Result<Vec<(String, String)>, String> {
 ///
 /// The stream is created, started, and dropped on its own thread because `SCStream` is not
 /// `Send` everywhere it touches AppKit; the stop flag is polled there.
-pub fn start(app: Option<String>, tx: Sender<Vec<f32>>) -> Result<super::Capture, String> {
+pub fn start(app: Option<String>, tx: AudioTx) -> Result<super::Capture, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -77,7 +77,7 @@ pub fn start(app: Option<String>, tx: Sender<Vec<f32>>) -> Result<super::Capture
     Ok(capture)
 }
 
-fn open(app: Option<&str>, tx: Sender<Vec<f32>>) -> Result<SCStream, String> {
+fn open(app: Option<&str>, tx: AudioTx) -> Result<SCStream, String> {
     // Triggers the Screen Recording prompt on first use and blocks until the user answers.
     let content = SCShareableContent::get().map_err(start_error)?;
     let display = content
@@ -171,13 +171,13 @@ struct AudioSink {
 }
 
 struct SinkState {
-    tx: Sender<Vec<f32>>,
+    tx: AudioTx,
     in_rate: usize,
     resampler: Resampler,
 }
 
 impl AudioSink {
-    fn new(tx: Sender<Vec<f32>>) -> Self {
+    fn new(tx: AudioTx) -> Self {
         Self {
             state: Mutex::new(SinkState {
                 tx,

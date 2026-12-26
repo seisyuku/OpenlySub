@@ -18,6 +18,14 @@ pub struct Options {
 }
 
 impl Options {
+    pub fn preflight(&self) -> Result<(), String> {
+        self.validate()?;
+        if self.directory.join(&self.name).try_exists().map_err(io_error)? {
+            return Err("E_SRT_EXISTS".into());
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), String> {
         if !self.directory.is_absolute() || self.name.trim().is_empty()
             || self.name.ends_with([' ', '.']) || self.name.chars().any(|c| c.is_control() || r#"\/:"<>|?*"#.contains(c))
@@ -92,6 +100,12 @@ impl Recording {
     }
 
     pub fn append(&mut self, entry: Entry) -> Result<(), String> {
+        // shifted() drops invalid source intervals as well as cues clipped by an
+        // intentional negative offset. Only flag the former, before applying it.
+        let [a, b] = entry.srt_audio_ms.unwrap_or([entry.start_ms, entry.end_ms]);
+        if b <= a {
+            log::warn!("Invalid recording interval at entry {} ({a}..{b} ms)", self.entries.len() + 1);
+        }
         let line = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
         writeln!(self.journal, "{line}").and_then(|_| self.journal.sync_data()).map_err(io_error)?;
         self.entries.push(entry);

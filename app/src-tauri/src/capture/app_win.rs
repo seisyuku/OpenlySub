@@ -6,7 +6,7 @@
 use openlysub_core::audio::{f32_pcm, Resampler};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use super::AudioTx;
 use std::sync::Arc;
 use sysinfo::{Pid, Process, ProcessesToUpdate, System};
 use wasapi::{initialize_mta, AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
@@ -110,7 +110,7 @@ fn root_pid(sys: &System, name: &str) -> Option<u32> {
 }
 
 /// Start capturing `app`'s audio. Returns the stop flag once the stream is running.
-pub fn start(app: &str, tx: Sender<Vec<f32>>) -> Result<super::Capture, String> {
+pub fn start(app: &str, tx: AudioTx) -> Result<super::Capture, String> {
     let pid = root_pid(&processes()?, app).ok_or(super::ERR_APP_NOT_RUNNING)?;
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();

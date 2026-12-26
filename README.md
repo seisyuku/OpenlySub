@@ -1,45 +1,84 @@
-# OpenlySub
+# OpenlySub 0.9.5
 
-> [!TIP]
-> **[下載 OpenlySub 最新 Windows x64 版本](https://github.com/seisyuku/OpenlySub/releases/latest)**
->
-> **[Windows 使用指南與常見問題](docs/FAQ.md)**
->
-> 第一次使用？從[下載與啟動](docs/FAQ.md#下載與啟動)開始。遇到問題可直接查看[沒有字幕](docs/FAQ.md#檢查音訊來源)、[字幕延遲](docs/FAQ.md#改善處理速度)或[斷句調整](docs/FAQ.md#調整語音斷句)。
+**將現在正在播放的日文語音，原文和翻譯字幕(幾乎)即時顯示在畫面上。**
 
-OpenlySub 源自 OverlaySubs v0.9.0（`0e4a35931e53635e0ed9280f34bec75779d3cb81`），是一個開放原始碼的即時字幕專案。音訊擷取、辨識和翻譯都在本機執行。Windows 支援 WASAPI 系統音訊、麥克風及相容系統上的指定程式擷取。繁中草稿會續接既有字幕，定稿完成後一次替換。
+OpenlySub 聽取本地電腦正在播放的聲音，也能使用麥克風當做來源。即使影片沒有附字幕，你也可以一邊看、一邊讀原文和繁體中文翻譯。
 
-目前提供 Windows x64 的來源建置流程。`app/` 是 Rust／Tauri 應用程式，`build/windows-mvp.ps1` 建立可解壓直接執行的 ZIP。本倉庫保留 OverlaySubs 的 Git 歷史及授權，`app/` 已納入上游 `main` 至 `d1d09dadbcaa1baae65d6a0af94eae42e1a6d6ff` 的更新。[上游提交比較](https://github.com/sp-yduck/overlaysubs/compare/0e4a35931e53635e0ed9280f34bec75779d3cb81...d1d09dadbcaa1baae65d6a0af94eae42e1a6d6ff)
+語音辨識和翻譯都在你的電腦上完成。第一次使用時，連網下載需要的模型。之後程式會在需要時載入已下載的模型，離線也能使用。
 
-## 從這份原始碼建置
+**[下載最新版](https://github.com/seisyuku/OpenlySub/releases/latest)**　·　[使用指南與常見問題](https://github.com/seisyuku/OpenlySub/blob/main/docs/FAQ.md)　·　[更新記錄](https://github.com/seisyuku/OpenlySub/releases)
 
-在 Windows x64 的 Visual Studio x64 開發環境中使用 PowerShell 7。準備 Git、CMake、Ninja、rustup、libclang，將 `VULKAN_SDK` 指向 Vulkan SDK 1.4.313.2。建置目錄和 `CARGO_HOME` 建議用短路徑。
+## 第一次使用，讓影片顯示中文字幕
 
-在專案根目錄執行下列指令。封存來源取自目前的 Git 提交。GitHub Actions 的「OpenlySub Windows x64」可手動觸發，輸出 ZIP 與校驗檔作為建置產物。
+以下以播放日文影片為例。
 
-```powershell
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-$commit = git rev-parse HEAD
-$archive = Join-Path $env:TEMP 'openlysub-source.tgz'
-git archive --format=tar.gz --prefix="openlysub-$commit/" --output=$archive "${commit}:app"
-$digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
-./build/windows-mvp.ps1 -WorkRoot C:\jm -OutputDirectory ./dist -SourceArchive $archive -SourceArchiveSha256 $digest -SourceCommit $commit
+1. **開啟程式**。下載 Windows 版 ZIP，完整解壓縮後開啟 `openlysub.exe`。我設計成可攜版本程式，不用安裝，想移除程式就直接移除解壓縮的目錄。另存的模型、設定和字幕會保留。
+2. **準備模型**。進入「模型管理」，按「檢查效能」。確認建議的模型和儲存位置，再下載需要的項目。首次建議下載包含 YAMNet（約 4.1 MB），可以取消勾選。
+3. **選擇聲音和語言**。進入「即時翻譯」，將來源設為「系統音訊」，說話的語言選「日本語」，翻譯成「中文（繁體）」。
+4. **開始看影片**。在視窗頂端開啟「疊加字幕」，按「開始翻譯」，再播放影片。聽到對白後，就能在影片上方看到字幕。
+
+想同時看日文和中文？到「字幕外觀」選擇「雙語」。你也可以試試「電影」、「對話」或「極簡」，再調整字體大小、背景和字幕位置。在聲音播放中調整，可以即時切換不用重開。
+
+## 依照影片內容選擇使用情境
+
+第一次試用，先從「標準」開始。
+
+| 使用情境                     | 什麼時候選？                                                     |
+| ---------------------------- | ---------------------------------------------------------------- |
+| 標準                         | 一般影片、訪談，或還不確定該選哪一種時。                         |
+| 動畫對白                     | 看日文動畫，想跟著角色一來一往的對白讀字幕時。                   |
+| 快速對話                     | 上一句剛說完，下一個人就接話，幾句話常擠在同一行時。             |
+| 音效較多的場景               | 打鬥、爆炸或其他背景音效經常穿插在對白之間時。                   |
+| 日文對話（優先保留完整句子） | 說話時明明看到了整句日文，說完後字幕卻只剩「啊啊啊」等重複字時。 |
+
+不同的情境會使用不同模型，請先到「模型管理」下載，再回來重新選擇使用情境。
+
+新安裝時，「翻譯時參考前幾句對話」和「邊說邊更新字幕」預設開啟。下載 YAMNet 後，「減少把音效當成對白」也會預設開啟。升級時會保留你之前的選擇。
+
+按設定旁的「？」可以查看各選項的說明。
+
+## 沿用你熟悉的譯法（實驗性功能）
+
+在「即時翻譯」打開「作品詞彙表」，每行填一組「原文=譯文」。例如，想讓《迷宮飯》的角色名稱和你熟悉的版本一致，可以這樣寫。
+
+```text
+センシ=先西
+ライオス=萊歐斯
 ```
 
-腳本使用 Rust 1.99.0 與鎖定的 Cargo 依賴，執行核心及 App 測試後輸出 ZIP、`SHA256SUMS.txt` 和封包內的 `BUILD-INFO.txt`。建置需要連線取得鎖定的相依套件、Haas-ja 使用的 `speech.cpp` runtime 及選用的說話者模型。`BUILD-INFO.txt` 記下來源提交和封存檔 SHA-256。省略來源封存參數可重建上游基準。
+確認合併預覽後，按「套用至翻譯」。想先試用現成的詞彙，展開《迷宮飯》範例即可查看詞彙表與人名校正選項。
 
-## 啟動與設定
+如果一部作品有很多角色，也可以複製程式提供的提示詞，交給自己使用的 AI 助手整理，再把結果貼回來。套用前仍可逐行修改。
 
-1. 以 `Get-FileHash -Algorithm SHA256` 核對 ZIP 和 `SHA256SUMS.txt`，再完整解壓縮。確認安裝 Edge WebView2 Runtime 與 Visual C++ x64 Runtime，結束其他正在執行的 OpenlySub 或舊版 Jiyusub，從解壓後的資料夾開啟 `openlysub.exe`。首次啟動會從舊設定目錄匯入設定與條款紀錄，並沿用已下載的模型。新版設定使用 `io.github.openlysub`。
-2. 首次使用依畫面接受使用條款。在「準備模型」選擇並下載辨識模型。預設為 Whisper Large V3 Turbo F16，也可依素材手動改用 Turbo Q8_0 或日文 Haas-ja v1.0 F16／Q8_0。日文轉繁中的 5070 驗收搭配 PLaMo 3 Translate 8B Q4_K_M。其餘本機 PLaMo 選項及權重資訊見[模型清單](app/models.json)。
-3. 完成模型下載後可離線擷取、辨識與翻譯。啟用 Vulkan GPU 加速時，Whisper 優先使用獨立顯卡。
-4. 到「翻譯」選音訊來源、字幕語言和語音斷句。VAD 支援原始預設、自訂及動畫對白、快速對話、戰鬥與強音效三個情境，變更於下次開始翻譯時套用。進階設定的依說話者著色預設關閉。
-5. 開始翻譯後可從浮窗調整顯示、行數與滑鼠穿透。停止後可再開始新的場次。從另一個資料夾啟動第二份 App 時會出現單一實例提示。
-6. 若要回聽，開始前勾選「下一場次在記憶體保留回聽音訊」。停止後開啟歷史頁的校對畫面。「回聽」播放該列的音訊，「連同前後文播放」另外播放同場原音前後各最多五秒。「清除回聽音訊」會保留字幕。
+## 回聽與校對字幕
 
-## 授權
+如果想在看完後重聽某句對白，請在開始翻譯前勾選「下次翻譯時保留音訊供回聽」。停止翻譯後，到「錄製與紀錄」開啟「校對字幕」，選擇要重聽的句子。也可以選「連同前後文播放」，聽聽前後幾句在說什麼。
 
-應用程式原始碼採用既有的 MIT 授權。程式庫、模型與使用條款各有適用文件，包含 PLaMo 3 Translate 的獨立模型授權。Windows 發行包建置會一併附上應用程式及隨附元件的授權資訊。[MIT 授權](LICENSE) · [第三方授權](app/THIRD_PARTY_NOTICES.md) · [公開發布前置檢查](docs/release-preflight.md)
+## 生成字幕和手動校正時間軸（實驗性功能）
 
-[App 開發與平台說明](app/README.md)
+SRT 是許多播放器都能讀取的字幕檔。你可以在「錄製與紀錄」選擇錄製方式。**SRT 錄製、輸出、復原和時間校準目前都是實驗性功能。**
+
+| 錄製方式               | 播放期間                             | 影片結束後                           |
+| ---------------------- | ------------------------------------ | ------------------------------------ |
+| 即時錄製               | 邊播放邊翻譯，適合想當下看譯文的人。 | 按「完成字幕」。                     |
+| 非即時錄製（延後翻譯） | 先記下原文，適合稍後再看譯文的人。   | 按「輸出 SRT」，等待翻譯及儲存完成。 |
+
+按「準備錄製」並選擇儲存位置。看到「待命中」後，**開始播放影片的同時按下快捷鍵**（預設為 Ctrl + Shift + T），讓字幕和影片一起開始計時。
+
+如果整部影片的字幕都提早或延後相同時間，開啟「校準 SRT 時間」，選一句容易對照的台詞，輸入它在影片中真正開始的時間，就能把整份字幕一起調整並另存副本。
+
+## 系統需求與設定
+
+- 使用 64 位元 Windows，並安裝 Microsoft Edge WebView2 Runtime 和 Visual C++ x64 Runtime。
+- 模型需要的磁碟空間會隨選擇而變化。下載前可在「模型管理」確認檔案大小和儲存位置。
+- 要更改介面語言、切換深淺色主題或自訂快捷鍵，請前往「系統與除錯」。
+
+## 想做但還沒做的待辦事項
+
+讓你自定接本地或雲端如OPENAI/GEMINI的翻譯模型API KEY
+
+## 專案來源與授權
+
+OpenlySub 源自 [OverlaySubs](https://github.com/sp-yduck/overlaysubs)，感謝原作者及所有貢獻者。
+
+OpenlySub 原始碼採用 [MIT 授權](https://github.com/seisyuku/OpenlySub/blob/main/LICENSE)。翻譯使用 PLaMo 3 Translate（Built with PLaMo）。模型與隨附元件各有適用的授權條款，詳見「系統與除錯」及[第三方授權說明](https://github.com/seisyuku/OpenlySub/blob/main/app/THIRD_PARTY_NOTICES.md)。

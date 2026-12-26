@@ -3814,3 +3814,12 @@ bzip2/libbzip2 version 1.1.0 of 6 September 2010
 --------------------------------------------------------------------------
 ```
 
+
+## LiteRT and optional YAMNet sound classification
+
+The Windows ZIP includes the unmodified libLiteRt.dll from Google AI Edge LiteRT 2.5.0.
+See LiteRT-LICENSE.txt in the ZIP for the Apache License 2.0.
+https://github.com/google-ai-edge/LiteRT
+
+YAMNet is an optional model downloaded separately from Google MediaPipe.
+https://www.kaggle.com/models/google/yamnet/tfLite/classification-tflite/1

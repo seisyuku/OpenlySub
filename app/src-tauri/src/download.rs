@@ -19,7 +19,7 @@ pub fn fetch(m: &ModelDef, dir: &Path, progress: &mut dyn FnMut(u64, u64)) -> Re
 pub fn fetch_file(url: &str, file: &str, size: u64, sha256: &str, dir: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let dst = dir.join(file);
-    if present(&dst, size) {
+    if present(&dst, size) && (file != "yamnet.tflite" || verified(&dst,size,sha256)?) {
         return Ok(());
     }
     let part = dir.join(format!("{file}.part"));

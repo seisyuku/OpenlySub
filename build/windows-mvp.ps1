@@ -120,6 +120,12 @@ if (-not $llamaDlls -or -not (Test-Path -LiteralPath (Join-Path $llamaDlls 'llam
 
 $speakerDlls = 'sherpa-onnx-c-api.dll', 'sherpa-onnx-cxx-api.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll'
 $stage = New-Item -ItemType Directory -Path (Join-Path $run.FullName $package)
+$soundScript = Join-Path $source 'scripts/stage-sound.ps1'
+if (Test-Path -LiteralPath $soundScript) {
+    & $soundScript -Destination $stage.FullName
+} elseif (Select-String -LiteralPath (Join-Path $source 'models.json') -SimpleMatch 'yamnet.tflite' -Quiet) {
+    throw 'Missing LiteRT staging script'
+}
 $required = 'ggml-base.dll', 'ggml-cpu.dll', 'ggml-vulkan.dll', 'ggml.dll', 'llama-common.dll', 'llama.dll'
 foreach ($file in $required) {
     Copy-Item -LiteralPath (Join-Path $llamaDlls $file) -Destination $stage.FullName

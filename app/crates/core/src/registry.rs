@@ -11,6 +11,7 @@ pub enum Kind {
     Speaker,
     /// Speaker segmentation: where the speaker changes (optional, `diarize` builds).
     Segmentation,
+    Sound,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

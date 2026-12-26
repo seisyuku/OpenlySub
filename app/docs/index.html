@@ -146,17 +146,17 @@
 
         <div class="block">
           <h3>First-run setup</h3>
-          <p>Launch the app, accept the terms, then in "Set up models" go through "Check this PC" → "Download models" (several GB, a few minutes to a quarter of an hour). Optionally run "Measure speed".</p>
+          <p>Open Model management. Choose Check this PC, review the suggested models and select Download models.</p>
           <figure>
-            <img src="images/ui-model-setup.png" width="1960" height="1840" loading="lazy" alt="The Set up models screen. Three steps are listed: check this PC, download models, and measure speed (optional). The Whisper, PLaMo and VAD models are shown as downloaded.">
-            <figcaption>Set up models. It detects your hardware and picks models that fit your tier.</figcaption>
+            <img src="images/ui-model-setup.png" width="1960" height="2000" loading="lazy" alt="Model management">
+          <figcaption>Model management</figcaption>
           </figure>
         </div>
 
         <div class="block">
           <h3>Start and stop</h3>
-          <p><strong>Ctrl+Shift+T</strong> (<strong>Cmd+Shift+T</strong> on macOS) starts and stops translation. You can change the hotkey in Settings.</p>
-          <p>The overlay is hidden right after launch. It appears when translation starts and hides automatically after translation stops, leaving the last subtitle on screen briefly. You can also show or hide it manually, even while not translating, from "Show subtitles" in the tray menu or from the switch above the Start button in Settings.</p>
+          <p>In Live translation, choose your audio source and languages. Start or stop translation with Ctrl + Shift + T on Windows. Change the shortcut and interface language in System & debugging.</p>
+          <p>Use the Overlay switch in the top bar to show or hide subtitles. Open Subtitle appearance to preview changes.</p>
           <p>Audio input: "System audio" captures whatever your PC is playing. Windows uses WASAPI loopback; on macOS 13+ all apps' audio is captured together via ScreenCaptureKit (no virtual audio device such as BlackHole is needed). The first time, allow OpenlySub under System Settings → Privacy &amp; Security → "Screen &amp; System Audio Recording" (macOS 15+) or "Screen Recording" (macOS 13–14), then restart the app. Microphone input works on both platforms.</p>
           <figure>
             <img src="images/overlay.jpg" width="1920" height="630" loading="lazy" alt="The subtitle overlay. On top of other apps, the English source (small) and the Japanese translation (large) are shown on two lines.">
@@ -166,7 +166,7 @@
 
         <div class="block">
           <h3>Tray icon and quitting</h3>
-          <p>While the app runs, the system tray / menu bar icon offers "Start / Stop", "Show subtitles", "Settings" and "Quit". Closing the settings window quits the app.</p>
+          <p>Use the tray icon to open OpenlySub, start or stop translation, toggle the overlay or quit.</p>
         </div>
 
         <div class="block">
@@ -176,23 +176,23 @@
             <li><strong>Languages</strong>: the spoken language (auto-detect or fixed), the target language, and the language to use when the speech is already in the target language. Changes made while translating apply from the next utterance</li>
             <li><strong>Translation tuning</strong>: Japanese politeness (polite / plain), glossary (one "source=translation" per line), topic (a hint for the translator), use the previous utterance as context. Changes made while translating apply from the next utterance</li>
             <li><strong>Speaker colors</strong> (optional, in Translation tuning): each speaker's captions get their own color, and a caption is cut where another speaker takes over. Its two small models ship with the app (about 34 MB); it uses about 100 MB more memory; it applies from the next start of translation</li>
-            <li><strong>Subtitles</strong>: show the source text; background color and opacity for the overlay and for the caption box; font, size, color, weight and line height for the translation; size and color for the original text; caption alignment, vertical position and number of lines; and how long subtitles stay after updates stop. When the lines are taller than the overlay, the scrollbar on the right or the mouse wheel scrolls through them (the wheel moves half a line per notch; with click-through off). While the subtitles keep updating, older lines stay until the line count pushes them out. While translation is stopped, opening this page shows the overlay with a sample caption so you can check your changes live</li>
-            <li><strong>Browser source</strong>: turn on "Serve the subtitles to a browser source" under "Subtitles" and add the URL shown there (default <code>http://127.0.0.1:17777/</code>) as a browser source in your streaming software. The subtitles appear on a transparent background with the appearance set in the app (the overlay background color is left out); position and size are set in the streaming software. If its browser source has a custom CSS field, that can override the look for the stream only, for example <code>:root { --size: 40px !important; }</code>. The server is off by default, listens on this PC only (127.0.0.1), and sends the subtitles and their appearance settings to whatever connects from this PC. If the port is taken, change it in the same place.</li>
+            <li><strong>Subtitle appearance</strong>: show the source text; background color and opacity for the overlay and for the caption box; font, size, color, weight and line height for the translation; size and color for the original text; caption alignment, vertical position and number of lines; and how long subtitles stay after updates stop. When the lines are taller than the overlay, the scrollbar on the right or the mouse wheel scrolls through them (the wheel moves half a line per notch; with click-through off). While the subtitles keep updating, older lines stay until the line count pushes them out. While translation is stopped, opening this page shows the overlay with a sample caption so you can check your changes live</li>
+            <li><strong>Browser source</strong>: turn on "Serve the subtitles to a browser source" under "Subtitle appearance" and add the URL shown there (default <code>http://127.0.0.1:17777/</code>) as a browser source in your streaming software. The subtitles appear on a transparent background with the appearance set in the app (the overlay background color is left out); position and size are set in the streaming software. If its browser source has a custom CSS field, that can override the look for the stream only, for example <code>:root { --size: 40px !important; }</code>. The server is off by default, listens on this PC only (127.0.0.1), and sends the subtitles and their appearance settings to whatever connects from this PC. If the port is taken, change it in the same place.</li>
             <li><strong>Click-through</strong>: off by default. When on, mouse input passes to the window underneath (you can't interact with the overlay itself while it's on)</li>
-            <li><strong>History</strong>: save recent subtitles as text / SRT</li>
-            <li><strong>Interface language</strong>: English / Japanese / Chinese (Traditional and Simplified)</li>
-            <li><strong>Set up models</strong>: the Whisper / PLaMo / VAD model, and "Runs on" (Auto / GPU / CPU) for Whisper and PLaMo next to each model; VAD always runs on the CPU</li>
-            <li><strong>Advanced</strong>: model folder</li>
+          <li><strong>Recording & history</strong> — SRT recording, export, recovery and timing adjustments are experimental. Select Prepare recording, choose a folder and wait for Armed. Start playback and press your shortcut at the same time. Play at normal speed without skipping or pausing. Real-time recording translates as you watch. Select Finish subtitles at the end. Deferred recording hides the overlay and saves speech as text. Select Export SRT to translate it after playback. Use Sync SRT to correct a constant delay and save a separate copy.</li>
+          <li><strong>System & debugging</strong> — Change the language, theme or shortcut and view logs and licenses.</li>
+          <li><strong>Model management</strong> — Select models for speech recognition, voice detection and translation. Change the storage folder here.</li>
+          <li>Use Title glossary to apply names and terms for a particular work.</li>
           </ul>
           <figure>
-            <img src="images/ui-settings.png" width="1960" height="1508" loading="lazy" alt="The Translation tab of Settings, showing audio input, language and translation tuning settings, and a list of recent subtitles (source and translation).">
-            <figcaption>Settings (Translation): languages, translation tuning and recent subtitles.</figcaption>
+            <img src="images/ui-settings.png" width="1960" height="1600" loading="lazy" alt="Live translation">
+          <figcaption>Live translation</figcaption>
           </figure>
         </div>
 
         <div class="block">
           <h3>New version notifications</h3>
-          <p>At startup the app checks once for a newer version and, if there is one, shows an "Update available" banner at the top of Settings with the latest and current version. Click "Open release page" to open the release page, or "Later" to dismiss it (it stays hidden until the next launch). Unless you turn off "Download new versions automatically" on the About page, the installer is downloaded in the background and the banner then offers "Quit and install", which starts the installer and closes the app. Nothing is installed until you click it. With the setting off, the banner has a "Download" button that starts the same download.</p>
+          <p>If updates are enabled, a banner announces new versions. Check System & debugging for automatic download preferences.</p>
         </div>
 
         <div class="block">
@@ -273,7 +273,7 @@
         <div class="block">
           <h3 id="models-h">Model download on first launch (several GB)</h3>
           <p>
-            First-run setup downloads models that fit your PC from Hugging Face automatically.
+            Model management recommends models for your PC and downloads the ones you select from Hugging Face.
             <strong>No Hugging Face account or token is needed.</strong> Interrupted downloads resume, and files are verified with SHA-256.
             Once the models are downloaded, the app works offline.
           </p>
@@ -292,7 +292,7 @@
             </table>
           </div>
           <p class="muted">
-            Sizes are the sum of the sizes declared in <code>models.json</code> (including Silero VAD, about 0.9 MB). Running "Check this PC" during first-run setup determines your tier from the hardware and picks the models. You can change the Whisper / PLaMo models individually in Settings and pick where each one runs (Auto / GPU / CPU; VAD is CPU-only); changing a model or where it runs takes effect after you stop and start translating. The result is cached in <code>hardware.json</code> in the config folder, so later launches show it without probing again; run "Check again" after changing the hardware.
+            Sizes are the sum of the sizes declared in <code>models.json</code> (including Silero VAD, about 0.9 MB). Running "Check this PC" during first-run setup determines your tier from the hardware and picks the models. You can change the Whisper / PLaMo models individually in Model management and pick where each one runs (Auto / GPU / CPU; VAD is CPU-only); changing a model or where it runs takes effect after you stop and start translating. The result is cached in <code>hardware.json</code> in the config folder, so later launches show it without probing again; run "Check again" after changing the hardware.
           </p>
           <p class="muted">
             Tier guide: High is 12 GB+ VRAM, Mid is 8 GB VRAM, Low is 4–6 GB VRAM, and CPU is for no GPU or under 4 GB VRAM (Apple Silicon is judged by memory size).
@@ -336,7 +336,7 @@
             <h3>Terms of use</h3>
             <p>You must accept them on first launch. The full text is in the
               <a href="https://github.com/sp-yduck/overlaysubs/blob/main/licenses/overlaysubs-terms.en.txt">OverlaySubs terms of use</a>
-              (<a href="https://github.com/sp-yduck/overlaysubs/blob/main/licenses/overlaysubs-terms.ja.txt">日本語</a>), and you can also view them from "About" in the app.</p>
+              (<a href="https://github.com/sp-yduck/overlaysubs/blob/main/licenses/overlaysubs-terms.ja.txt">日本語</a>), and you can also view them from "System &amp; debugging" in the app.</p>
             <p>The PLaMo 3 Translate translation model is governed by the
               <a href="https://plamo.preferredai.jp/info/plamo-community-license-en">PLaMo Community License</a> (Preferred Networks, revised November 9, 2026).
               Personal and academic use is free. Commercial use, including use inside a company or other organization, requires prior registration with Preferred Networks; it is free while your or your affiliates' most recent fiscal year revenue or sales is 1 billion yen or less, and a separate license agreement is required above that.
@@ -366,19 +366,19 @@
         </details>
         <details>
           <summary>The app launched but I can't start translating.</summary>
-          <p>First-run setup isn't finished. In "Set up models", go through "Check this PC" → "Download models". The start button stays disabled until the download completes. See <a href="#usage">Usage</a>.</p>
+          <p>First-run setup isn't finished. In "Model management", go through "Check this PC" → "Download models". The start button stays disabled until the download completes. See <a href="#usage">Usage</a>.</p>
         </details>
         <details>
           <summary>The hotkey doesn't work.</summary>
-          <p>Another app may be using the same keys. Change the default <code>Ctrl+Shift+T</code> (<code>Cmd+Shift+T</code> on macOS) to another combination in Settings (see <a href="#usage">Usage</a>).</p>
+          <p>Another app may be using the same keys. Change the default <code>Ctrl + Shift + T</code> (<code>Command + Shift + T</code> on macOS) to another combination in System &amp; debugging (see <a href="#usage">Usage</a>).</p>
         </details>
         <details>
           <summary>The GPU isn't used / it's slow.</summary>
-          <p>Windows needs an up-to-date Vulkan-capable GPU driver for GPU acceleration (see <a href="#requirements">Requirements</a>); without one the app runs on the CPU. Check that "Runs on" is set to Auto or GPU for Whisper and PLaMo in Settings. If it's still slow, switch to lighter Whisper / PLaMo models in Settings, or run "Measure speed" and drop one model size. The CPU models work too, but more slowly.</p>
+          <p>Windows needs an up-to-date Vulkan-capable GPU driver for GPU acceleration (see <a href="#requirements">Requirements</a>); without one the app runs on the CPU. Check that "Runs on" is set to Auto or GPU for Whisper and PLaMo in Model management. If it's still slow, switch to lighter Whisper / PLaMo models in Model management, or run "Measure speed" and drop one model size. The CPU models work too, but more slowly.</p>
         </details>
         <details>
           <summary>Does it run on a PC without a GPU?</summary>
-          <p>Yes. The Windows installer includes the Vulkan loader, so the app starts even if there is no Vulkan-capable GPU or driver, and it runs on the CPU. Pick the CPU-tier models (Whisper base + PLaMo 0.8B, which "Check this PC" selects) and set "Runs on" to CPU for Whisper and PLaMo in Settings; VAD always runs on the CPU. It works but is slower than on a GPU — if it can't keep up in real time, switch to smaller models.</p>
+          <p>Yes. The Windows installer includes the Vulkan loader, so the app starts even if there is no Vulkan-capable GPU or driver, and it runs on the CPU. Pick the CPU-tier models (Whisper base + PLaMo 0.8B, which "Check this PC" selects) and set "Runs on" to CPU for Whisper and PLaMo in Model management; VAD always runs on the CPU. It works but is slower than on a GPU — if it can't keep up in real time, switch to smaller models.</p>
         </details>
         <details>
           <summary>I can't capture system audio on macOS.</summary>
@@ -398,7 +398,7 @@
         </details>
         <details>
           <summary>I turned on click-through and now I can't interact with the overlay.</summary>
-          <p>While click-through is on, mouse input passes to the window underneath, so you can't interact with the overlay itself. Turn click-through off under "Subtitles" in Settings, turn the overlay on with the switch above the Start button if it is hidden, then drag it into place (see <a href="#usage">Usage</a>).</p>
+          <p>While click-through is on, mouse input passes to the window underneath, so you can't interact with the overlay itself. Turn click-through off under "Subtitle appearance", turn the overlay on with the switch in the top bar if it is hidden, then drag it into place (see <a href="#usage">Usage</a>).</p>
         </details>
         <details>
           <summary>How do I update to a new version?</summary>
@@ -428,7 +428,7 @@
       Licenses for bundled third-party software such as whisper.cpp / llama.cpp / ggml are collected in
       <a href="../THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a>.
     </p>
-    <p>OpenlySub 0.9.0. © 2026 OverlaySubs and OpenlySub contributors.</p>
+    <p>OpenlySub 0.9.5. © 2026 OverlaySubs and OpenlySub contributors.</p>
   </div>
 </footer>
 </body>

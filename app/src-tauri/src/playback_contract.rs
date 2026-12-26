@@ -255,7 +255,7 @@ fn gpu_retry_is_explicit_and_cpu_is_not_retried() {
 }
 
 #[test]
-#[ignore = "requires local 5070, Vulkan and four ASR models"]
+#[ignore = "requires a local GPU, Vulkan and four ASR models"]
 fn gpu_devices() {
     struct DeviceLog;
     impl log::Log for DeviceLog {
@@ -287,4 +287,102 @@ fn gpu_devices() {
             println!("worker recovered {id}");
         }
     }
+}
+
+#[test]
+#[ignore]
+fn review_live_replay(){
+ use std::{fs,time::Duration,io::Write,sync::atomic::{AtomicUsize,Ordering}};
+ use openlysub_core::{session::Transcript};
+ use serde_json::json;
+
+ use openlysub_core::{session::Translator,pfml::TranslateRequest};
+ struct Meter<'a,T:?Sized>(&'a mut T, Instant, Vec<(u128,u128)>);
+ impl Asr for Meter<'_,dyn Asr+'_>{
+ fn transcribe(&mut self,x:&[f32],l:Option<&str>,p:&str)->Result<Transcript,String>{
+ let t=self.1.elapsed().as_micros();
+ let r=self.0.transcribe(x,l,p);
+ self.2.push((t,self.1.elapsed().as_micros())); r
+ }}
+ impl Translator for Meter<'_,dyn Translator+'_>{
+ fn translate(&mut self,x:&TranslateRequest,p:&mut dyn FnMut(&str))->Result<String,String>{
+ let t=self.1.elapsed().as_micros();
+ let r=self.0.translate(x,p);
+ self.2.push((t,self.1.elapsed().as_micros())); r
+ }}
+ struct Empty;
+ impl Asr for Empty{fn transcribe(&mut self,_:&[f32],_:Option<&str>,_:&str)->Result<Transcript,String>{Ok(Transcript{text:String::new(),lang:"ja".into(),word_ends:vec![],word_starts:vec![]})}}
+ let mode=std::env::var("MODE").unwrap();
+ let live=std::env::var("LIVE").unwrap()=="1";
+ let mut out=fs::OpenOptions::new().write(true).create_new(true).open(format!("{mode}.jsonl")).unwrap();
+ let root=PathBuf::from(std::env::var_os("OPENLYSUB_SMOKE_ROOT").expect("model directory"));
+ let reg=Registry::parse(include_str!("../../models.json")).unwrap();
+ let path=|id:&str|root.join(&reg.get(id).unwrap().file);
+ let sil=path(firered::SILERO);
+ let hybrid=std::env::var_os("REPLAY_HYBRID").is_some();
+ let id=if hybrid { "whisper-large-v3-turbo" } else { speech_asr::HAAS };
+ let mut asr=Recognition::load(id,&path(id),&sil,true,8).unwrap();
+ let mut mt=engine::Plamo::load(&path("plamo-3-translate-8b-q4_k_m"),999,8).unwrap();
+ let bundled=std::env::current_exe().unwrap().parent().unwrap().join("speaker-models");
+ let model=|k|bundled.join(&reg.models.iter().find(|m|m.kind==k).unwrap().file);
+ let list=fs::read_to_string(std::env::var("LIST").unwrap()).unwrap();
+ for name in list.split_whitespace(){
+ let pcm:Vec<f32>=fs::read(root.join("pcm").join(format!("{name}.pcm"))).unwrap().chunks_exact(2).map(|b|i16::from_le_bytes([b[0],b[1]])as f32/32768.).collect();
+ let mut ec=FIRE_ANIME.endpoint();
+ let mut vad=firered::session_vad(&sil,true,&mut ec,||panic!()).unwrap();
+ let opt=|key:&str,val:usize|std::env::var(key).ok().map_or(val,|x|x.parse().unwrap());
+ ec.batch_frames=opt("BATCH",ec.batch_frames);
+ ec.silence_ms=opt("QUIET",ec.silence_ms);
+ ec.partial_every_ms=opt("PART",ec.partial_every_ms);
+ eprintln!("LAB {} {} {}",ec.batch_frames,ec.silence_ms,ec.partial_every_ms);
+ let mut ep=Endpointer::new(ec);
+ let mut s=Session::new(SessionConfig{source_lang:Some("ja".into()),target_lang:"zh-hant".into(),senshi_correction:true,review_noise_filter:true,review_progressive:true,review_f1:hybrid,glossary:serde_json::from_slice(&fs::read(root.join("terms.json")).unwrap()).unwrap(),..Default::default()});
+ s.embedder=Some(Box::new(engine::Voice::load(&model(Kind::Speaker),2).unwrap()));
+ s.segmenter=Some(Box::new(engine::Segmentation::load(&model(Kind::Segmentation),2).unwrap()));
+ s.speaker_commit=true;
+ let mut gate=review_audio::Filter::new(std::env::var_os("YAM_TEST_DIR").map(PathBuf::from).unwrap_or_else(||root.clone())); gate.enable(s.cfg.review_noise_filter); let mut seen=0;
+ let committed=AtomicUsize::new(0);
+ let clock=Instant::now();
+ writeln!(out,"{}",json!({"begin":name,"len":pcm.len()})).unwrap();
+ std::thread::scope(|scope|{
+ let (tx,rx)=std::sync::mpsc::channel();
+ let cm=&committed;
+ let audio=&pcm;
+ scope.spawn(move||{
+ let mut pos=0;let mut events=vec![];let mut scores=vec![];
+ for chunk in audio.chunks(160).chain(std::iter::once(&[][..])){
+ pos+=chunk.len();
+ if live {std::thread::sleep(Duration::from_secs_f64(pos as f64/16000.).saturating_sub(clock.elapsed()));}
+ ep.commit(cm.load(Ordering::SeqCst));
+ let mut add=|p:&[f32]|scores.extend_from_slice(p);
+ if chunk.is_empty(){ep.finish(&mut *vad,&mut events,&mut add).unwrap();for ev in events.drain(..){tx.send((pos,ev,clock.elapsed().as_micros())).unwrap();}break;}
+ ep.push_with_scores(chunk,&mut *vad,&mut events,&mut add).unwrap();
+ for ev in events.drain(..){tx.send((pos,ev,clock.elapsed().as_micros())).unwrap();}
+ }});
+ while let Ok(first)=rx.recv(){
+ let batch:Vec<_>=std::iter::once(first).chain(rx.try_iter()).collect();let n=batch.len();
+ for (i,(pos,ev,ready)) in batch.into_iter().enumerate(){
+ if !ev.is_final()&&i+1<n{continue;}
+ s.tick(pos-seen);seen=pos;
+ let b=ev.start()+ev.pcm().len();let a=ev.start().max(s.committed()).min(b);
+ let fin=ev.is_final();
+ let t=Instant::now();
+ let measures:Vec<(usize,usize,bool)>=vec![];
+ if b>a && b-a<=32000 {
+
+
+ }
+ let ok=measures.iter().all(|m|m.2);
+ let us=t.elapsed().as_micros();
+ let mut caps=vec![];let mut empty=Empty;
+ let ar:&mut dyn Asr=if ok{&mut asr}else{&mut empty};
+ let start=clock.elapsed().as_micros();
+ let mut filtered=review_audio::Filtered(ar,&mut gate); let mut recog=Meter(&mut filtered as &mut dyn Asr,clock,vec![]);
+ let mut trans=Meter(&mut mt as &mut dyn Translator,clock,vec![]);
+ s.handle(ev,&mut recog,&mut trans,&mut |c|caps.push((clock.elapsed().as_millis(),c))).unwrap();
+ committed.store(s.committed(),Ordering::SeqCst);
+ writeln!(out,"{}",json!({"n":name,"a":a,"b":b,"pos":pos,"fin":fin,"ready":ready,"start":start,"asr":recog.2,"mt":trans.2,"end":clock.elapsed().as_micros(),"ok":ok,"us":us,"caps":caps})).unwrap();
+ }}});
+ assert!(!gate.warning); assert!(gate.worker_ready_for_test()); writeln!(out,"{}",json!({"done":name,"removed":gate.removed,"entries":s.entries,"elapsed":clock.elapsed().as_millis()})).unwrap();
+ }
 }

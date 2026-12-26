@@ -2,15 +2,18 @@
 mod capture;
 mod download;
 mod engine;
+mod firered;
 mod hw;
 mod lifecycle;
 use lifecycle::{Lifecycle, Maintenance, Phase, Ticket};
+mod preflight;
 mod profile;
 mod recording;
 mod settings_commit;
 #[cfg(windows)]
 mod single_instance;
 mod speech_asr;
+mod review_audio;
 mod update;
 mod visibility;
 use visibility::{Intent, Visibility};
@@ -61,6 +64,16 @@ const VAD_PRESETS: &[(&str, VadSettings)] = &[
     ("anime", ANIME),
     ("fast", FAST),
     ("action", VadSettings { preset_id: Some(VadPreset::Action), silence_ms: 350, threshold_percent: 70, pad_ms: Some(180), ..FAST }),
+];
+
+// FireRed has different speech boundaries. Keep the pause that protects
+// short replies; reduce the dispatch interval for fast dialogue instead.
+const FIRE_ANIME: VadSettings = VadSettings { min_speech_ms: 96, ..ANIME };
+const FIRE_PRESETS: &[(&str, VadSettings)] = &[
+    ("anime", FIRE_ANIME),
+    ("fast", VadSettings { preset_id: Some(VadPreset::Fast), batch_frames: 1, ..FIRE_ANIME }),
+    ("action", VadSettings { preset_id: Some(VadPreset::Action), silence_ms: 350, threshold_percent: 65,
+        min_speech_ms: 150, pad_ms: Some(180), ..FAST }),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,7 +154,7 @@ impl VadSettings {
         self.pad_ms = allowed(self.pad_ms, VAD_PAD_OPTIONS, defaults.pad_ms);
         self.max_speech_s = allowed(self.max_speech_s, VAD_MAX_OPTIONS, defaults.max_speech_s);
         self.batch_frames = allowed(self.batch_frames, VAD_BATCH_OPTIONS, defaults.batch_frames);
-        if self.preset_id.is_some() && !VAD_PRESETS.iter().any(|(_, preset)| *preset == *self) {
+        if self.preset_id.is_some() && !VAD_PRESETS.iter().chain(FIRE_PRESETS).any(|(_, preset)| *preset == *self) {
             self.preset_id = None;
         }
     }
@@ -211,7 +224,7 @@ impl Default for Settings {
             translator_device: Device::Auto,
             whisper_gpu: None,
             gpu_layers: None,
-            hotkey: "CmdOrCtrl+Shift+T".into(),
+            hotkey: "Ctrl+Shift+T".into(),
             ui_lang: String::new(),
             overlay: serde_json::json!({}),
             browser_source: false,
@@ -230,6 +243,13 @@ impl Settings {
     /// race the UI rewriting settings.json, so it is not done at startup).
     fn migrate(&mut self) {
         self.vad.migrate_preset(self.session.recover_short_turns);
+        if self.selection.as_ref().is_some_and(|s| s.vad == firered::ID) {
+            if let Some((id, _)) = VAD_PRESETS.iter().find(|(_, preset)| *preset == self.vad) {
+                if let Some((_, updated)) = FIRE_PRESETS.iter().find(|(name, _)| name == id) {
+                    self.vad = *updated;
+                }
+            }
+        }
         let (whisper_gpu, gpu_layers) = (self.whisper_gpu, self.gpu_layers);
         openlysub_core::device::apply_legacy(&mut self.asr_device, &mut self.translator_device, whisper_gpu, gpu_layers);
         self.whisper_gpu = None;
@@ -304,6 +324,7 @@ struct App {
     overlay: Mutex<Visibility>,
     /// Tray item whose check state mirrors `overlay_visible`.
     overlay_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    tray_labels: Mutex<Option<[MenuItem<tauri::Wry>; 3]>>,
     /// Bumped on every start; lets a stale session skip hiding a newer one.
     session_seq: Arc<AtomicU64>,
     /// Where tauri.conf.json put the overlay at launch (desktop units), before a saved position was applied.
@@ -332,7 +353,13 @@ fn config_dir(app: &AppHandle) -> PathBuf {
 }
 
 fn models_dir(app: &AppHandle, s: &Settings) -> PathBuf {
-    s.models_dir.clone().unwrap_or_else(|| profile::default_models_dir(&app.path().app_data_dir().expect("data dir")))
+    s.models_dir.clone().unwrap_or_else(|| {
+        let data = app.path().app_data_dir().expect("data dir");
+        let local = app.path().local_data_dir().unwrap_or_else(|_| {
+            data.parent().unwrap_or(&data).to_path_buf()
+        });
+        profile::default_models_dir(&data, &local)
+    })
 }
 
 /// Keep custom translation and VAD definitions while exposing the ASR models of this build.
@@ -340,8 +367,10 @@ fn registry(app: &AppHandle) -> Result<Registry, String> {
     let mut bundled = Registry::parse(include_str!("../../models.json"))?;
     if let Ok(custom) = std::fs::read_to_string(config_dir(app).join("models.json")) {
         let custom = Registry::parse(&custom)?;
-        bundled.models.retain(|model| model.kind == Kind::Asr);
-        bundled.models.extend(custom.models.into_iter().filter(|model| model.kind != Kind::Asr));
+        let fire = bundled.get(firered::ID).unwrap().clone();
+        bundled.models.retain(|model| matches!(model.kind,Kind::Asr|Kind::Sound));
+        bundled.models.extend(custom.models.into_iter().filter(|model| !matches!(model.kind,Kind::Asr|Kind::Sound) && model.id != firered::ID && model.id != review_audio::ID && !model.file.eq_ignore_ascii_case("yamnet.tflite")));
+        if bundled.get(firered::SILERO).is_some_and(|m| m.kind == Kind::Vad) { bundled.models.push(fire); }
     }
     Ok(bundled)
 }
@@ -363,6 +392,7 @@ fn accept_terms(app: AppHandle) -> Result<(), String> {
 
 #[derive(Serialize)]
 struct Snapshot {
+    armed_id: Option<u64>,
     recording: bool,
     deferred: bool,
     settings_revision: u64,
@@ -375,6 +405,7 @@ struct Snapshot {
     vad_max_options: &'static [u8],
     vad_batch_options: &'static [u8],
     vad_presets: &'static [(&'static str, VadSettings)],
+    fire_presets: &'static [(&'static str, VadSettings)],
     terms_accepted: bool,
     updates_enabled: bool,
     registry: Registry,
@@ -405,12 +436,13 @@ fn snapshot(app: AppHandle, st: State<App>) -> Result<Snapshot, String> {
     };
     let registry = registry(&app)?;
     let dir = models_dir(&app, &settings);
-    let downloaded = registry.models.iter().filter(|m| download::present(&dir.join(&m.file), m.size)).map(|m| m.id.clone()).collect();
-    let (phase, recording, deferred) = {
+    let downloaded = registry.models.iter().filter(|m| download::present(&dir.join(&m.file), m.size) && (m.kind != Kind::Sound || download::verified(&dir.join(&m.file),m.size,&m.sha256).unwrap_or(false))).map(|m| m.id.clone()).collect();
+    let (phase, recording, deferred, armed_id) = {
         let state = st.running.lock().unwrap();
-        (state.phase(), state.recording(), state.deferred())
+        (state.phase(), state.recording(), state.deferred(), state.armed_id())
     };
     Ok(Snapshot {
+        armed_id,
         recording,
         deferred,
         settings_revision,
@@ -430,6 +462,7 @@ fn snapshot(app: AppHandle, st: State<App>) -> Result<Snapshot, String> {
         vad_max_options: VAD_MAX_OPTIONS,
         vad_batch_options: VAD_BATCH_OPTIONS,
         vad_presets: VAD_PRESETS,
+        fire_presets: FIRE_PRESETS,
         registry,
         downloaded,
         platform: std::env::consts::OS,
@@ -515,14 +548,34 @@ fn install_update(app: AppHandle, st: State<App>) -> Result<(), String> {
     Ok(())
 }
 
+fn tray_text(lang: &str) -> [&'static str; 4] {
+    match lang {
+        "zh-hant" => ["開始或停止翻譯", "疊加字幕", "開啟 OpenlySub", "結束 OpenlySub"],
+        "zh-hans" => ["开始或停止翻译", "悬浮字幕", "打开 OpenlySub", "退出 OpenlySub"],
+        "ja" => ["翻訳を開始・停止", "オーバーレイ", "OpenlySub を開く", "OpenlySub を終了"],
+        _ => ["Start or stop translation", "Overlay", "Open OpenlySub", "Quit OpenlySub"],
+    }
+}
+
 #[tauri::command]
 fn save_settings(app: AppHandle, st: State<App>, settings: Settings, expected_revision: u64) -> Result<u64, String> {
     let gs = app.global_shortcut();
+    let lang = settings.ui_lang.clone();
+    let language_changed = st.settings.lock().unwrap().ui_lang != lang;
     let rev = settings_commit::commit(&st, settings, expected_revision, &config_dir(&app),
         |key| gs.is_registered(key),
-        |key| gs.register(key).map_err(|e| e.to_string()),
+        |key| gs.register(key).map_err(|e| { log::warn!("shortcut registration failed: {e}"); "E_KEY_UNAVAILABLE".to_string() }),
         |key| gs.unregister(key).map_err(|e| e.to_string()),
         |s| app.emit("settings", s).map_err(|e| e.to_string()))?;
+    if language_changed {
+        let [toggle, overlay, show, quit] = tray_text(&lang);
+        let items = st.tray_labels.lock().unwrap().clone();
+        let check = st.overlay_item.lock().unwrap().clone();
+        if let Some(items) = items {
+            for (item, label) in items.iter().zip([toggle, show, quit]) { let _ = item.set_text(label); }
+        }
+        if let Some(item) = check { let _ = item.set_text(overlay); }
+    }
     Ok(rev)
 }
 
@@ -583,30 +636,26 @@ fn delete_model(app: AppHandle, st: State<App>, id: String) -> Result<(), String
     std::fs::remove_file(dir.join(m.file)).map_err(|e| e.to_string())
 }
 
-/// Whether a GPU can be used: this build needs a GPU backend and the last hardware probe must have
-/// found a GPU. No probe yet (a fresh install that has not opened the setup screen) counts as
-/// available: a wrong guess only costs one failed load, which `load_engines` retries on the CPU,
-/// and the probe is cached by then for later launches.
-fn gpu_available(app: &AppHandle) -> bool {
-    GPU_BUILD && hw::cached(&config_dir(app)).map_or(true, |c| c.hardware.gpu.is_some())
-}
-
 fn ensure_engines(app: &AppHandle, st: &App, s: &Settings) -> Result<(), String> {
-    let sel = s.selection.clone().ok_or("no models selected")?;
-    let gpu = gpu_available(app);
     let _files = st.model_files.try_lock().map_err(|_| "E_SESSION_BUSY")?;
     let reg = registry(app)?;
+    let sel = preflight::engines(&reg, s.selection.clone().ok_or("no models selected")?)?;
+    // Before the first probe, try the GPU as usual and retain CPU retry.
+    let cache = hw::cached(&config_dir(app));
+    let gpu = GPU_BUILD && cache.as_ref().map_or(true, |c| c.hardware.gpu.is_some());
     let dir = models_dir(app, s);
     let mut files = Vec::new();
     for id in [&sel.asr, &sel.translator, &sel.vad] {
         let m = reg.get(id).ok_or_else(|| format!("unknown model {id}"))?;
         let meta = dir.join(&m.file).metadata().map_err(|_| format!("model {id} not downloaded"))?;
+        if !meta.is_file() || meta.len() != m.size { return Err(format!("model {id} not downloaded")); }
+        if m.kind == Kind::Vad { preflight::check_vad(&dir.join(&m.file), m)?; }
         files.push((m.file.clone(), m.sha256.clone(), meta.len(), meta.modified().map_err(|e| e.to_string())?));
     }
     let cfg = EngineConfig {
         files,
         ids: sel,
-        models_dir: models_dir(app, &s),
+        models_dir: dir,
         asr_gpu: s.asr_device.uses_gpu(gpu),
         // llama.cpp takes a layer count rather than a flag: all layers on the GPU, or none.
         gpu_layers: if s.translator_device.uses_gpu(gpu) { 999 } else { 0 },
@@ -618,6 +667,7 @@ fn ensure_engines(app: &AppHandle, st: &App, s: &Settings) -> Result<(), String>
         log::debug!("cached ASR GPU / translator layers: {:?}", cached.effective);
         return Ok(());
     }
+    preflight::advise(&cfg, cache.as_ref());
     let old = eng.take();
     drop(eng);
     drop(old);
@@ -713,6 +763,46 @@ fn start_srt(app: AppHandle, st: State<App>, options: recording::Options) -> Res
 }
 
 #[tauri::command]
+fn cue_srt(st: State<App>, id: u64) -> Result<(), String> {
+    st.running.lock().unwrap().cue(id)
+}
+
+#[tauri::command]
+fn cancel_arm(app: AppHandle, st: State<App>, id: u64) -> Result<(), String> {
+    let mut control = st.running.lock().unwrap();
+    if control.armed_id() != Some(id) || !control.stop() { return Err("E_SESSION_BUSY".into()); }
+    drop(control);
+    let _ = app.emit("session-phase", Phase::Stopping);
+    Ok(())
+}
+
+#[tauri::command]
+fn save_calibrated(path: PathBuf, body: String) -> Result<(), String> {
+    use std::io::Write;
+    if !path.is_absolute() || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("srt"))
+        || body.len() > 32 * 1024 * 1024 || !body.contains(" --> ") {
+        return Err("E_SRT_INVALID".into());
+    }
+    let mut file = std::fs::File::create_new(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists { "E_COPY_EXISTS".to_string() }
+        else { format!("E_SRT_WRITE|{e}") }
+    })?;
+    file.write_all(body.as_bytes()).and_then(|_| file.sync_all()).map_err(|e| format!("E_SRT_WRITE|{e}"))
+}
+
+#[test]
+fn calibrated_copy_never_replaces_existing_subtitles() {
+    let path = std::env::temp_dir().join(format!("openlysub-sync-{}-{}.srt",std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let body = "1\r\n00:00:01,000 --> 00:00:02,500\r\n字幕\r\n日本語\r\n";
+    assert!(save_calibrated(path.with_extension("txt"), body.into()).is_err());
+    save_calibrated(path.clone(), body.into()).unwrap();
+    assert_eq!(save_calibrated(path.clone(), body.replace("字幕","不可覆寫")).unwrap_err(), "E_COPY_EXISTS");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tauri::command]
 fn complete_srt(app: AppHandle, st: State<App>, session_id: u64) -> Result<(), String> {
     st.running.lock().unwrap().complete_recording(session_id)?;
     let _ = app.emit("session-phase", Phase::Stopping);
@@ -787,6 +877,9 @@ fn finish_session(app: &AppHandle, ticket: &Ticket, result: Result<(), String>) 
 fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<recording::Options>) -> Result<(), String> {
     let st = app.state::<App>();
     if ticket.cancelled() { return Ok(()); }
+    if let Some(ids) = &s.selection {
+        preflight::source(&ids.asr, s.session.source_lang.as_deref())?;
+    }
     ensure_engines(app, &st, &s)?;
     if ticket.cancelled() { return Ok(()); }
     let (kind, device) = match &s.source {
@@ -803,12 +896,26 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
         let engine = engines.as_ref().ok_or("models not loaded")?;
         (engine.vad_path.clone(), engine.cfg.ids.clone())
     };
-    let mut vad = engine::Silero::load(&vad_path.to_string_lossy())?;
+    let mut endpoint = s.vad.endpoint();
+    let fire = s.selection.as_ref().is_some_and(|sel| sel.vad == firered::ID);
+    let mut vad = firered::session_vad(&vad_path, fire, &mut endpoint, || {
+        let _ = app.emit("vad-fallback", ());
+    })?;
     if ticket.cancelled() { return Ok(()); }
+    if let Some(opts) = &options { opts.preflight()?; }
+    let cap = capture::start(&s.source, capture::AudioTx {
+        channel: audio_tx, gate: ticket.recording.then(|| ticket.origin.clone()),
+    })?;
+    let capture_started = if ticket.recording {
+        if !st.running.lock().unwrap().arm(ticket) { return Ok(()); }
+        let _ = app.emit("session-phase", Phase::Starting);
+        loop {
+            if ticket.cancelled() { return Ok(()); }
+            if let Some(origin) = ticket.origin.get() { break *origin; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    } else { Instant::now() };
     let recording = options.map(recording::Recording::create).transpose()?;
-    let cap = capture::start(&s.source, audio_tx)?;
-    let capture_started = Instant::now();
-    let endpoint = s.vad.endpoint();
     let can_recover = matches!(selection.asr.as_str(), speech_asr::WHISPER | speech_asr::WHISPER_Q8);
     log::info!(
         "VAD: silence_ms={}, start_threshold={:.2}, continue_threshold={:.2}, min_speech_ms={}, pre_roll_ms={}, post_roll_ms={}, max_ms={}, batch_frames={}, forced_overlap_ms={}",
@@ -855,7 +962,7 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) if capture.is_none() => {
                     ep.commit(committed_ep.load(Ordering::SeqCst));
-                    ep.finish(&mut vad, &mut out, |scores| {
+                    ep.finish(&mut *vad, &mut out, |scores| {
                         if let Some(audio) = &mut gap_audio { audio.push_scores(scores); }
                     })?;
                     for event in out {
@@ -879,7 +986,7 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
             }
             pos += chunk.len();
             ep.commit(committed_ep.load(Ordering::SeqCst));
-            ep.push_with_scores(&chunk, &mut vad, &mut out, |scores| {
+            ep.push_with_scores(&chunk, &mut *vad, &mut out, |scores| {
                 if let Some(audio) = &mut gap_audio {
                     audio.push_scores(scores);
                 }
@@ -929,6 +1036,9 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
         }
         let mut seen = 0;
 
+        let sound_dir = models_dir(&emit_app, &s);
+        let sound_available = sound_dir.join("yamnet.tflite").is_file();
+        let mut gate = review_audio::Filter::new(sound_dir);
         let mut revision = 0u64;
         let mut emit = |caption: Caption| {
             revision += 1;
@@ -947,6 +1057,7 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
             };
             // Translation preferences stay live. Engine selection is fixed for this session.
             if !deferred { session.cfg = live_settings.lock().unwrap_or_else(|e| e.into_inner()).session.clone(); }
+            gate.enable(!deferred && sound_available && session.cfg.review_noise_filter);
             // Under load, skip stale partials: keep every final and only the newest partial.
             let batch: Vec<_> = std::iter::once(first).chain(ev_rx.try_iter()).collect();
             let n = batch.len();
@@ -966,7 +1077,12 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
                     }
                 }
                 if handle && !ticket.cancelled() {
-                    if let Err(err) = session.handle(ev, asr, mt, &mut emit) {
+                    let mut filtered=review_audio::Filtered(asr,&mut gate);
+                    let result=session.handle(ev, &mut filtered, mt, &mut emit);
+                    if std::mem::take(&mut gate.warning) {
+                        report(&emit_app, "E_SOUND_FILTER".to_owned());
+                    }
+                    if let Err(err) = result {
                         incomplete = true;
                         report(&emit_app, err);
                     }
@@ -1071,7 +1187,15 @@ fn stop(app: AppHandle, st: State<App>) -> Result<(), String> {
 
 fn toggle(app: &AppHandle) {
     let st = app.state::<App>();
-    let running = st.running.lock().unwrap().active();
+    let running = {
+        let mut state = st.running.lock().unwrap();
+        if state.recording() {
+            // Repeated key events cannot stop or discard an active recording.
+            if let Some(id) = state.armed_id() { let _ = state.cue(id); }
+            return;
+        }
+        state.active()
+    };
     let r = if running { stop(app.clone(), st) } else { start(app.clone(), st) };
     if let Err(e) = r {
         report(app, e);
@@ -1645,11 +1769,13 @@ fn main() {
             }
             restore_overlay_geometry(&h);
 
-            let toggle_i = MenuItem::with_id(app, "toggle", "Start / Stop", true, None::<&str>)?;
-            let overlay_i = CheckMenuItem::with_id(app, "overlay", "Show subtitles", true, false, None::<&str>)?;
+            let [start_label, overlay_label, show_label, quit_label] = tray_text(&state.settings.lock().unwrap().ui_lang);
+            let toggle_i = MenuItem::with_id(app, "toggle", start_label, true, None::<&str>)?;
+            let overlay_i = CheckMenuItem::with_id(app, "overlay", overlay_label, true, false, None::<&str>)?;
             *app.state::<App>().overlay_item.lock().unwrap() = Some(overlay_i.clone());
-            let show_i = MenuItem::with_id(app, "show", "Settings", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let show_i = MenuItem::with_id(app, "show", show_label, true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
+            *state.tray_labels.lock().unwrap() = Some([toggle_i.clone(), show_i.clone(), quit_i.clone()]);
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("OpenlySub — Built with PLaMo")
@@ -1684,7 +1810,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            snapshot, save_settings, detect, download, delete_model, benchmark, start, start_srt, complete_srt, recover_srt, stop, history, history_snapshot, export_history, begin_history_review, export_history_review, set_review_audio_next, history_review_audio, clear_history_review_audio, terms_text, accept_terms, set_click_through, reset_overlay_position, open_url, show_overlay, set_overlay_preview, check_update, download_update, install_update, startup_error, audio_apps, ui_error, read_log, save_log
+            snapshot, save_settings, detect, download, delete_model, benchmark, start, start_srt, cue_srt, cancel_arm, save_calibrated, complete_srt, recover_srt, stop, history, history_snapshot, export_history, begin_history_review, export_history_review, set_review_audio_next, history_review_audio, clear_history_review_audio, terms_text, accept_terms, set_click_through, reset_overlay_position, open_url, show_overlay, set_overlay_preview, check_update, download_update, install_update, startup_error, audio_apps, ui_error, read_log, save_log
         ])
         .build(tauri::generate_context!())
         .expect("error while building openlysub")
@@ -1956,6 +2082,36 @@ mod tests {
         assert_eq!((fast.pre_roll_ms, fast.post_roll_ms, fast.batch_frames), (150, 150, 2));
         let action = VAD_PRESETS[2].1.endpoint();
         assert_eq!((action.silence_ms, action.threshold, action.pre_roll_ms, action.post_roll_ms), (350, 0.70, 180, 180));
+    }
+
+    #[test]
+    fn fire_scenes_upgrade_only_exact_named_values() {
+        let reg = Registry::parse(include_str!("../../models.json")).unwrap();
+        let mut selection = reg.defaults(Tier::High).unwrap();
+        selection.vad = firered::ID.into();
+        for (id, old) in VAD_PRESETS {
+            let mut s = Settings { selection: Some(selection.clone()), vad: *old, ..Settings::default() };
+            let expected = FIRE_PRESETS.iter().find(|(name, _)| name == id).unwrap().1;
+            for _ in 0..2 {
+                s.migrate();
+                s.vad.normalize();
+                assert_eq!(s.vad, expected);
+                assert_eq!(s.selection.as_ref(), Some(&selection));
+            }
+            for custom in [VadSettings { preset_id: None, ..*old }, VadSettings { silence_ms: 450, ..*old }] {
+                s.vad = custom;
+                s.migrate();
+                s.vad.normalize();
+                assert_eq!(s.vad, VadSettings { preset_id: None, ..custom });
+            }
+        }
+        let endpoints: Vec<_> = FIRE_PRESETS.iter().map(|(_, p)| {
+            let e = p.endpoint();
+            (e.silence_ms, e.min_speech_ms, e.batch_frames)
+        }).collect();
+        assert_eq!(endpoints, [(350, 96, 4), (350, 96, 1), (350, 150, 2)]);
+        let action = FIRE_PRESETS[2].1.endpoint();
+        assert_eq!((action.threshold, action.pre_roll_ms, action.post_roll_ms, action.max_ms), (0.65, 180, 180, 10_000));
     }
 
     #[test]

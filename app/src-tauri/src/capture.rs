@@ -9,6 +9,31 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
+// Do not queue pre-roll during standby. No locking or waiting in audio callbacks.
+pub struct AudioTx {
+    pub channel: Sender<Vec<f32>>,
+    pub gate: Option<Arc<std::sync::OnceLock<std::time::Instant>>>,
+}
+
+impl AudioTx {
+    fn send(&self, samples: Vec<f32>) -> Result<(), std::sync::mpsc::SendError<Vec<f32>>> {
+        if self.gate.as_ref().is_some_and(|gate| gate.get().is_none()) { return Ok(()); }
+        self.channel.send(samples)
+    }
+}
+
+#[test]
+fn standby_discards_audio_and_preserves_silence_after_cue() {
+    let (channel, rx) = std::sync::mpsc::channel();
+    let origin = Arc::new(std::sync::OnceLock::new());
+    let tx = AudioTx { channel, gate: Some(origin.clone()) };
+    tx.send(vec![0.4; 16000]).unwrap();
+    assert!(rx.try_recv().is_err());
+    origin.set(std::time::Instant::now()).unwrap();
+    tx.send(vec![0.; 16000]).unwrap();
+    assert_eq!(rx.recv().unwrap().len(), 16000);
+}
+
 #[cfg(windows)]
 mod app_win;
 #[cfg(target_os = "macos")]
@@ -78,7 +103,7 @@ impl Drop for Capture {
     }
 }
 
-pub fn start(src: &Source, tx: Sender<Vec<f32>>) -> Result<Capture, String> {
+pub fn start(src: &Source, tx: AudioTx) -> Result<Capture, String> {
     #[cfg(target_os = "macos")]
     match src {
         Source::System { .. } => return sck::start(None, tx),
@@ -109,7 +134,7 @@ fn playback_discontinuity_does_not_end_capture() {
     }
 }
 
-fn start_cpal(src: &Source, tx: Sender<Vec<f32>>) -> Result<Capture, String> {
+fn start_cpal(src: &Source, tx: AudioTx) -> Result<Capture, String> {
     let h = cpal::default_host();
     let (device, config) = match src {
         Source::System { device } => {

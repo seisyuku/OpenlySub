@@ -113,6 +113,16 @@
       "default_for": []
     },
     {
+      "id": "firered-stream-vad",
+      "kind": "vad",
+      "label": "FireRed Streaming VAD",
+      "url": "https://huggingface.co/cstr/firered-vad-GGUF/resolve/f965baa5daf11f6dbad5fd10068455666980c717/firered-stream-vad.gguf",
+      "file": "firered-stream-vad.gguf",
+      "size": 2275328,
+      "sha256": "e862745198423ecb263491fbeef126f4e1c0f8021a5d5d2eb30ee4f03a66dd29",
+      "default_for": []
+    },
+    {
       "id": "3dspeaker-campplus-zh-en-advanced",
       "kind": "speaker",
       "label": "3D-Speaker CAM++ (speaker embedding)",
@@ -131,6 +141,15 @@
       "size": 5992913,
       "sha256": "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
       "default_for": []
+    },
+    {
+      "id": "yamnet",
+      "kind": "sound",
+      "label": "YAMNet",
+      "url": "https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite",
+      "file": "yamnet.tflite",
+      "size": 4126810,
+      "sha256": "4d8b4a53282dc83ef04e3e7dbc4fbc98082e34e44ed798e16c3a0cdd4c584faf"
     }
   ]
 }

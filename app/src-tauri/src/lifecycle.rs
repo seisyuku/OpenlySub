@@ -19,6 +19,7 @@ pub struct Ticket {
     cancel: Arc<AtomicBool>,
     drain: Arc<AtomicBool>,
     pub recording: bool,
+    pub origin: Arc<std::sync::OnceLock<std::time::Instant>>,
     pub deferred: bool,
 }
 
@@ -34,6 +35,7 @@ pub struct Lifecycle {
     generation: u64,
     owner: Option<Ticket>,
     maintenance: bool,
+    armed: bool,
     pub exiting: bool,
 }
 
@@ -56,10 +58,30 @@ impl Lifecycle {
         }
         if self.active() { return Ok(None); }
         self.generation += 1;
-        let ticket = Ticket { id: self.generation, recording, deferred, drain: Arc::new(AtomicBool::new(false)), cancel: Arc::new(AtomicBool::new(false)) };
+        self.armed = false;
+        let ticket = Ticket { origin: Arc::default(), id: self.generation, recording, deferred, drain: Arc::new(AtomicBool::new(false)), cancel: Arc::new(AtomicBool::new(false)) };
         self.owner = Some(ticket.clone());
         self.phase = Phase::Starting;
         Ok(Some(ticket))
+    }
+
+    pub fn arm(&mut self, ticket: &Ticket) -> bool {
+        if !ticket.recording || self.phase != Phase::Starting || self.generation != ticket.id || ticket.cancelled() {
+            return false;
+        }
+        self.armed = true;
+        true
+    }
+
+    pub fn armed_id(&self) -> Option<u64> {
+        self.owner.as_ref().filter(|t| self.armed && self.phase == Phase::Starting && !t.cancelled()).map(|t| t.id)
+    }
+
+    pub fn cue(&mut self, id: u64) -> Result<(), String> {
+        if self.armed_id() != Some(id) { return Err("E_SESSION_BUSY".into()); }
+        self.owner.as_ref().unwrap().origin.set(std::time::Instant::now()).map_err(|_| "E_SESSION_BUSY")?;
+        self.armed = false;
+        Ok(())
     }
 
     pub fn ready(&mut self, ticket: &Ticket) -> bool {
@@ -131,6 +153,28 @@ mod tests {
             assert!(s.finish(&new, true));
             assert_eq!(s.phase(), Phase::Failed);
             assert!(!s.finish(&new, false));
+        }
+    }
+
+    #[test]
+    fn armed_recording_has_one_origin_and_rejects_stale_cues() {
+        let mut state = Lifecycle::default();
+        for deferred in [true, false] {
+            let first = state.reserve_session(true, deferred).unwrap().unwrap();
+            assert!(state.cue(first.id).is_err());
+            assert!(state.arm(&first));
+            assert!(state.stop());
+            assert!(state.cue(first.id).is_err() && first.origin.get().is_none());
+            state.finish(&first, false);
+            let next = state.reserve_session(true, deferred).unwrap().unwrap();
+            assert!(state.arm(&next));
+            assert!(state.cue(first.id).is_err());
+            state.cue(next.id).unwrap();
+            assert!(next.origin.get().is_some() && state.cue(next.id).is_err());
+            assert!(state.ready(&next));
+            state.complete_recording(next.id).unwrap();
+            assert!(next.draining());
+            assert!(state.finish(&next, false));
         }
     }
 

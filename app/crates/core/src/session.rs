@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub type WordTimes = Vec<(usize, usize)>;
 
+#[derive(Clone)]
 pub struct Transcript {
     pub text: String,
     pub lang: String,
@@ -63,6 +64,11 @@ pub struct SessionConfig {
     pub use_context: bool,
     /// Confirm potential missed Japanese dialogue between Whisper utterances.
     pub recover_short_turns: bool,
+    /// Review only. Preserve the ASR transcript and timing, change only the MT input.
+    pub senshi_correction: bool,
+    pub review_noise_filter: bool,
+    pub review_progressive: bool,
+    pub review_f1: bool,
     pub glossary: Vec<(String, String)>,
     /// Free-text hint for the translator, e.g. "Stanford commencement speech".
     pub topic: String,
@@ -74,9 +80,11 @@ fn target_code<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Erro
     Ok(if code == "zh" { "zh-hant".into() } else { code })
 }
 
+mod senshi;
+
 impl Default for SessionConfig {
     fn default() -> Self {
-        Self { source_lang: None, target_lang: "en".into(), alt_target_lang: "ja".into(), form: None, use_context: true, recover_short_turns: false, glossary: vec![], topic: String::new() }
+        Self { source_lang: None, target_lang: "en".into(), alt_target_lang: "ja".into(), form: None, use_context: true, recover_short_turns: false, senshi_correction: false, review_noise_filter: true, review_progressive: true, review_f1: false, glossary: vec![], topic: String::new() }
     }
 }
 
@@ -247,10 +255,54 @@ fn stable_head(prev: &str, now: &str, word_ends: &[(usize, usize)]) -> Option<(u
 
 #[derive(Default)]
 struct Utterance {
+    last_asr: Option<(usize, Transcript)>,
     prev: Option<String>,
     // Early commits leave context in the current PCM window.
     overlap: Option<String>,
     draft: CaptionDraft,
+}
+
+impl Utterance {
+    // Only the immediately preceding partial of the same audio window is eligible.
+    fn protect_final(&mut self, start: usize, final_event: bool, transcript: Transcript) -> Transcript {
+        if !final_event {
+            self.last_asr = Some((start, transcript.clone()));
+            return transcript;
+        }
+        let Some((previous_start, previous)) = self.last_asr.take() else { return transcript };
+        if previous_start != start || previous.lang != transcript.lang {
+            return transcript;
+        }
+        let mut chars = transcript.text.chars().filter(|c| c.is_alphanumeric());
+        let Some(first) = chars.next() else { return transcript };
+        if !chars.clone().all(|c| c == first) || chars.count() < 3 {
+            return transcript;
+        }
+        let letters = previous.text.chars().filter(|c| c.is_alphanumeric());
+        if letters.clone().count() >= 10 && letters.collect::<std::collections::HashSet<_>>().len() >= 6 {
+            previous
+        } else {
+            transcript
+        }
+    }
+}
+
+#[test]
+fn review_f1_same_window_only() {
+    let transcript = |text: &str| Transcript { text:text.into(), lang:"ja".into(), word_starts:vec![], word_ends:vec![] };
+    let good = "料理の準備をするから、そこで休んでてくれ";
+    for (draft, end, final_text, expected) in [
+        (good, 0, "あ、あ、あ、あ。", good),
+        (good, 1, "あ、あ、あ、あ。", "あ、あ、あ、あ。"),
+        (good, 0, "あああ", "あああ"),
+        (good, 0, "ああああ、危ない", "ああああ、危ない"),
+        ("ハハハハハハハハハハ", 0, "ああああ", "ああああ"),
+    ] {
+        let mut u=Utterance::default();
+        u.protect_final(0,false,transcript(draft));
+        assert_eq!(u.protect_final(end,true,transcript(final_text)).text,expected);
+        assert_eq!(u.protect_final(0,true,transcript("ああああ")).text,"ああああ");
+    }
 }
 
 #[derive(Default)]
@@ -475,6 +527,12 @@ impl Session {
             start = self.cursor.committed;
         }
         let t = asr.transcribe(&pcm, self.cfg.source_lang.as_deref(), &self.asr_prompt())?;
+        let t = if self.cfg.review_f1 && self.cfg.source_lang.as_deref() == Some("ja") && split_overlap == 0 {
+            self.utterance.protect_final(start, fin, t)
+        } else {
+            self.utterance.last_asr = None;
+            t
+        };
         let repeated = carried.as_ref().or(self.cursor.split_tail.as_ref()).map_or(0, |(end, tail)| {
             let carried = end.saturating_sub(start);
             if carried > 0 && t.text.starts_with(tail)
@@ -589,7 +647,7 @@ impl Session {
         let translation = self.translate(&text, &t.lang, mt, &mut |_| {})?;
         if has_words(&translation) {
             let zh_hant = self.target_lang(&t.lang) == "zh-hant";
-            if !self.utterance.draft.accept(zh_hant, &translation) {
+            if !self.utterance.draft.accept(zh_hant && !self.cfg.review_progressive, &translation) {
                 return Ok(());
             }
             let speaker = self.draft_speaker(&pcm[draft_from.min(pcm.len())..]);
@@ -708,6 +766,14 @@ impl Session {
 
     fn translate(&self, text: &str, lang: &str, mt: &mut dyn Translator, on_piece: &mut dyn FnMut(&str)) -> Result<String, String> {
         let target = self.target_lang(lang);
+        let corrected = if self.cfg.senshi_correction && lang == "ja" && target == "zh-hant" {
+            self.cfg.glossary.iter().find(|(s,t)| s == "センシ" && !t.trim().is_empty()).map(|(_,name)| {
+                let recent = self.cfg.use_context && self.history.iter().rev().take(3)
+                    .any(|(s,t)| s.contains("センシ") || t.contains(name.as_str()));
+                senshi::correct(text, recent)
+            })
+        } else { None };
+        let text = corrected.as_deref().unwrap_or(text);
         // Only matching entries, so a long glossary neither bloats the prompt nor leaks unrelated terms.
         let glossary: Vec<_> = self.cfg.glossary.iter().filter(|(s, _)| text.contains(s.as_str())).cloned().collect();
         let req = TranslateRequest {
@@ -1184,6 +1250,43 @@ mod tests {
         assert_eq!(a.1, ["dots, calligraphy.", "dots, calligraphy. The dots connect later."]);
         assert_eq!(mt.0[0], r#"en>ja h0 The dots connect later. ["dots"] "Stanford commencement speech""#);
         assert!(mt.0[1].contains("[]"), "no matching terms: {}", mt.0[1]);
+    }
+
+    #[test]
+    fn review_progressive_compatibility() {
+        let mut cfg:SessionConfig=serde_json::from_str("{}").unwrap();
+        assert!(cfg.use_context && cfg.review_noise_filter && cfg.review_progressive);
+        let old:SessionConfig=serde_json::from_str(r#"{"use_context":false,"review_noise_filter":false,"review_progressive":false}"#).unwrap();
+        assert!(!old.use_context && !old.review_noise_filter && !old.review_progressive);
+        let mut draft=CaptionDraft::default();
+        assert!(draft.accept(true,"嗯"));
+        assert!(!draft.accept(true,"沒機會"));
+        cfg.review_progressive=true;
+        assert!(draft.accept(!cfg.review_progressive,"沒機會"));
+        cfg.review_noise_filter=true;
+        let copy:SessionConfig=serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(copy.review_progressive && copy.review_noise_filter);
+    }
+
+    #[test]
+    fn review_senshi_translation_gates() {
+        let mut s = Session::new(SessionConfig { target_lang:"zh-hant".into(), ..Default::default() });
+        let mut mt = FakeMt(vec![]);
+        let mut run = |s: &Session, lang: &str| {
+            s.translate("戦士!", lang, &mut mt, &mut |_|{}).unwrap();
+            mt.0.pop().unwrap()
+        };
+        assert!(!s.cfg.senshi_correction);
+        s.cfg.senshi_correction = true;
+        assert!(run(&s,"ja").contains("戦士!"));
+        s.cfg.glossary = vec![("センシ".into(),"森西".into())];
+        assert!(run(&s,"ja").contains(r#"センシ! ["センシ"]"#));
+        assert!(run(&s,"en").contains("戦士!"));
+        s.cfg.senshi_correction = false;
+        assert!(run(&s,"ja").contains("戦士!"));
+        s.cfg.senshi_correction = true;
+        s.cfg.target_lang = "en".into();
+        assert!(run(&s,"ja").contains("戦士!"));
     }
 
     #[test]

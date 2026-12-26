@@ -41,11 +41,21 @@ pub fn deferred_srt(entries: &[Entry], with_source: bool) -> String {
     render_srt(entries, with_source, true)
 }
 
+fn timing_issue(previous: Option<[u64; 2]>, start: u64, end: u64) -> Option<&'static str> {
+    if end <= start { return Some("non-positive duration"); }
+    if let Some([a, b]) = previous {
+        if start < a { return Some("start moves backwards"); }
+        if start < b { return Some("overlap"); }
+    }
+    (end - start > 15_000).then_some("duration over 15 seconds")
+}
+
 fn render_srt(entries: &[Entry], with_source: bool, deferred: bool) -> String {
     const MAX_TRAILING_MS: u64 = 120;
     const SHORT_HOLD_MS: u64 = 400;
     const GAP_MS: u64 = 80;
     let audio_bounds = |entry: &Entry| entry.srt_audio_ms.filter(|&[start, end]| start < end);
+    let mut previous = None;
     entries
         .iter()
         .enumerate()
@@ -71,6 +81,12 @@ fn render_srt(entries: &[Entry], with_source: bool, deferred: bool) -> String {
                     end = end.max(end.saturating_add(SHORT_HOLD_MS).min(limit));
                 }
             }
+            // Inspect actual display bounds. Overlapping speech can be intentional.
+            // Use a stable target/message for deduplication on incremental rewrites.
+            if let Some(issue) = timing_issue(previous, start, end) {
+                log::warn!(target: "srt", "cue {}: {issue} ({start}..{end} ms)", i + 1);
+            }
+            previous = Some([start, end]);
             format!("{}\n{} --> {}\n{}\n", i + 1, ts(start), ts(end), body)
         })
         .collect::<Vec<_>>()
@@ -114,6 +130,24 @@ pub fn to_txt(entries: &[Entry]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timing_warnings_do_not_retime_cues() {
+        let prev = Some([100, 300]);
+        assert_eq!(timing_issue(prev, 300, 15_300), None);
+        assert_eq!(timing_issue(prev, 300, 15_301), Some("duration over 15 seconds"));
+        assert_eq!(timing_issue(prev, 299, 400), Some("overlap"));
+        assert_eq!(timing_issue(prev, 99, 400), Some("start moves backwards"));
+        for end in [299, 300] {
+            assert_eq!(timing_issue(prev, 300, end), Some("non-positive duration"));
+        }
+        let e = Entry { start_ms: 100, end_ms: 300, lang: "ja".into(), source: "a".into(),
+            translation: "b".into(), speaker: None, srt_audio_ms: None };
+        let rows = [e.clone(), e];
+        for view in [to_srt(&rows, false), deferred_srt(&rows, true)] {
+            assert_eq!(view.matches("00:00:00,100 --> 00:00:00,300").count(), 2);
+        }
+    }
 
     #[test]
     fn srt_format() {

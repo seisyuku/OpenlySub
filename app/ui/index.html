@@ -2,14 +2,66 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="openlysub.png">
 <title>OpenlySub</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<dialog id="help-dialog" aria-labelledby="help-title">
+  <h2 id="help-title"></h2>
+  <div id="help-content"></div>
+  <form method="dialog"><button class="primary" autofocus></button></form>
+</dialog>
+<dialog id="calibrate" aria-label="SRT"></dialog>
 <main id="app"></main>
 <div id="toasts" role="status" aria-live="polite"></div>
 <script src="i18n.js"></script>
 <script src="overlay-config.js"></script>
+<dialog id="book" lang="zh-Hant" aria-labelledby="book-title">
+  <div class="row">
+    <h2 id="book-title">作品詞彙表</h2>
+    <span id="applied-count"></span>
+    <button id="dismiss">關閉</button>
+  </div>
+  <div class="row book-title-row">
+    <label for="title">作品名稱與集數</label>
+    <input type="text" id="title" maxlength="120" placeholder="作品名稱、集數或篇章">
+    <button id="ask">複製標準提示詞</button>
+  </div>
+  <details id="details"><summary>日文 → 繁體中文（台灣） · 檢視提示詞</summary>
+    <textarea id="prompt" readonly aria-label="標準提示詞"></textarea>
+  </details>
+  <p hidden data-explanation="book-title">將標準提示詞交給自己的 AI 助手，再貼上回覆。也可以直接輸入自訂詞條，每行一組「原文=譯文」。</p>
+  <div class="row">
+    <button id="open">開啟詞彙表（JSON）</button><input id="file" type="file" accept=".json" hidden>
+    <button id="save">另存詞彙表（JSON）</button>
+    <button id="importText">匯入文字檔</button><input id="txt" type="file" accept=".txt" hidden>
+    <button id="current">載入目前的詞彙表</button>
+  </div>
+  <details id="book-example">
+    <summary>範例：《迷宮飯》詞彙表與人名校正</summary>
+    <div class="row">
+      <button id="sample" type="button">載入範例詞彙表</button>
+      <label class="chk"><input type="checkbox" id="example-correction" data-k="session.senshi_correction" data-t="check"><span id="example-label"></span></label>
+    </div>
+    <p class="small">載入範例後，按「套用至翻譯」才會更換詞彙表。人名校正開關會立即儲存。</p>
+    <p class="small muted" id="example-state"></p>
+  </details>
+  <div class="book-inputs">
+    <label>AI 助手回覆<textarea id="base" spellcheck="false" placeholder="ライオス=萊歐斯"></textarea></label>
+    <label>自訂詞條優先，輸入「-原文」可排除詞條<textarea id="manual" spellcheck="false" placeholder="センシ=先西"></textarea></label>
+  </div>
+  <div id="issues" role="alert"></div><div id="audit"></div>
+  <label class="merged">合併預覽　<span id="count"></span><textarea id="result" readonly></textarea></label>
+  <p hidden data-explanation="book-title">按「套用至翻譯」才會替換目前的詞彙表。可還原上一次套用，或另存詞彙表以保留作品設定。</p>
+  <div id="status" role="status"></div>
+  <div class="row book-footer">
+    <button id="copy">複製詞彙表</button><button id="download">匯出文字檔</button>
+    <button id="undo">還原上次套用</button>
+    <button id="use" class="primary">套用至翻譯</button>
+  </div>
+</dialog>
+<script src="book.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

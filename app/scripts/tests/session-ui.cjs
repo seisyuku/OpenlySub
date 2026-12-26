@@ -2,7 +2,7 @@
 // Node 24. Use the actual UI source and deterministic mocked Tauri/DOM.
 const fs=require('node:fs'), vm=require('node:vm'), assert=require('node:assert/strict');
 const src = name => fs.readFileSync(require('node:path').join(__dirname, '../../ui', name + '.js'), 'utf8');
-const handlers={}, lines={addEventListener(){},scrollHeight:10,clientHeight:10,scrollTop:0};
+const handlers={}, lines={querySelectorAll:()=>[],addEventListener(){},scrollHeight:10,clientHeight:10,scrollTop:0};
 const base=()=>({document:{getElementById:()=>lines,querySelectorAll:()=>[],querySelector:()=>null,addEventListener(){},body:{classList:{toggle(){}}}},window:{addEventListener(){},__TAURI__:{core:{invoke:()=>new Promise(()=>{})},dialog:{},event:{listen:(n,f)=>handlers[n]=f}}},overlayConfig:()=>({lines:4,linger:20}),setInterval(){},Date:{now:()=>1000}});
 const overlay=vm.createContext(base());
 const run=(ctx,s)=>vm.runInContext(s,ctx);
@@ -78,13 +78,57 @@ async function main(){
  assert.equal(run(ui,"snap.settings.ui_lang"),"ja");
  console.log("out-of-order snapshots ignored");
  run(ui,'persist=async()=>{}');
- for (const [value,ms,recover] of [["anime",350,true],["fast",300,true],["default",350,false],["450",450,false]]) {
+ for (const [value,ms,recover] of [["anime",350,true],["fast",300,false],["default",350,false],["450",450,false]]) {
    change({target:{dataset:{k:value==="450"?"vad.silence_ms":"vad.preset",t:value==="450"?"number":"str"},value}});
    await tick();
    assert.equal(run(ui,"snap.settings.vad.silence_ms"),ms);
    assert.equal(run(ui,"snap.settings.session.recover_short_turns"),recover);
  }
  console.log("settings 0 -> 1 -> 2, failed edit stays at 2, queue invalidated, anime/fast/default/custom passed");
+ ui.models = require('../../models.json').models;
+ run(ui,`snap.diarize_build=true;snap.registry={models};snap.downloaded=models.map(m=>m.id);
+   snap.settings.selection={asr:"whisper-large-v3-turbo",vad:"silero-vad-v6.2.0",translator:"keep"};
+   snap.settings.session.source_lang="ja";
+   snap.vad_presets.push(["action",{silence_ms:350}]);
+   snap.fire_presets=["anime","fast","action"].map((name,i)=>[name,{preset_id:name,silence_ms:350,batch_frames:[4,1,2][i]}]);`);
+ const scene = async value => {
+   change({target:{dataset:{k:"vad.preset",t:"str"},value}});
+   await tick();
+   return structuredClone(run(ui,'snap.settings'));
+ };
+ for (const [name,frames,asr] of [["anime",4,"haas-ja-v1.0"],["fast",1,"haas-ja-v1.0"],["action",2,"whisper-large-v3-turbo"]]) {
+   run(ui,"snap.settings.diarize=false");
+   const s=await scene(name);
+   assert.equal(s.diarize,true);
+   assert.deepEqual(s.selection,{asr,vad:"firered-stream-vad",translator:"keep"});
+   assert.equal(s.vad.batch_frames,frames);
+   assert.equal(s.session.recover_short_turns,false);
+ }
+ assert.equal((await scene("default")).selection.vad,"silero-vad-v6.2.0");
+ assert.equal(run(ui,'snap.settings.diarize'),false);
+ await scene("anime");
+ change({target:{dataset:{k:"diarize",t:"check"},checked:false}});
+ await tick();
+ change({target:{dataset:{k:"vad.silence_ms",t:"number"},value:"450"}});
+ await tick();
+ assert.equal(run(ui,'snap.settings.diarize'),false);
+ run(ui,'snap.diarize_build=false');
+ assert.equal((await scene("fast")).diarize,false);
+ run(ui,'snap.diarize_build=true');
+ await scene("default");
+ for (const lang of ["en",null]) {
+   ui.lang=lang;
+   run(ui,'snap.settings.session.source_lang=lang');
+   assert.equal((await scene("anime")).selection.asr,"whisper-large-v3-turbo");
+ }
+ run(ui,'snap.settings.session.source_lang="ja";snap.downloaded=snap.downloaded.filter(id=>id!=="firered-stream-vad")');
+ assert.equal((await scene("fast")).vad.silence_ms,300);
+ assert.equal(run(ui,"snap.settings.diarize"),true);
+ run(ui,'snap.settings.selection.vad="custom";snap.downloaded.push("firered-stream-vad")');
+ assert.equal((await scene("anime")).selection.vad,"custom");
+ run(ui,'snap.running=true');
+ assert.equal((await scene("fast")).vad.silence_ms,350);
+ console.log("Scene models, language, custom VAD and missing downloads OK");
  const previewEnv = base();
  let attempts = 0;
  previewEnv.window.__TAURI__.core.invoke = cmd => {
@@ -132,6 +176,23 @@ async function main(){
  handlers.download({payload:{id:"a",operation:"new",done:1,total:1}});
  assert.equal(run(app,'Object.keys(progress).length'),0);
  console.log("J7 missing selection and stale progress OK");
+ run(app,`snap={settings:{selection:{asr:"a",translator:"t",vad:"firered-stream-vad"}},downloaded:["a","t"],
+   registry:{models:[{id:"a",kind:"asr"},{id:"t",kind:"translator"},{id:"silero-vad-v6.2.0",kind:"vad"},{id:"firered-stream-vad",kind:"vad"}]}}`);
+ assert.equal(run(app,'setupState().ready'),false);
+ assert.equal(run(app,'setupState().downloadable.join(",")'),"silero-vad-v6.2.0,firered-stream-vad");
+ run(app,'snap.downloaded.push("silero-vad-v6.2.0")');
+ assert.equal(run(app,'setupState().ready'),true);
+ assert.equal(run(app,'setupState().downloadable.join(",")'),"firered-stream-vad");
+ run(app,'snap.settings.selection.vad="silero-vad-v6.2.0"');
+ assert.equal(run(app,'setupState().downloadable.length'),0);
+ run(app,'snap.registry.models.push({id:"yamnet",kind:"sound"});snap.settings.session={review_noise_filter:true}');
+ assert.equal(run(app,'setupState().downloadable.join(",")'),"yamnet");
+ assert.equal(run(app,'setupState().ready'),true);
+ run(app,'snap.settings.session.review_noise_filter=false');
+ assert.equal(run(app,'setupState().downloadable.length'),0);
+ run(app,'snap.downloaded.push("yamnet");snap.settings.session.review_noise_filter=true');
+ assert.equal(run(app,'setupState().downloadable.length'),0);
+ console.log("FireRed and Silero setup and fallback OK");
  const shell={innerHTML:''};
  env.document.documentElement={};env.document.querySelector=sel=>sel==='#app'?shell:sel==='#page'?{dataset:{},querySelectorAll:()=>[]}:null;
  env.I18N={en:{stop:"STOP",start:"START"}};
