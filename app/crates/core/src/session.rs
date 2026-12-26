@@ -1102,7 +1102,13 @@ mod tests {
 
     #[test]
     fn traditional_chinese_draft_grows_until_the_final_can_replace_it() {
-        let cfg = SessionConfig { target_lang: "en".into(), alt_target_lang: "zh-hant".into(), ..Default::default() };
+        for progressive in [false, true] {
+            traditional_chinese_draft_grows_until_the_final_can_replace_it_with_mode(progressive);
+        }
+    }
+
+    fn traditional_chinese_draft_grows_until_the_final_can_replace_it_with_mode(progressive: bool) {
+        let cfg = SessionConfig { review_progressive: progressive, target_lang: "en".into(), alt_target_lang: "zh-hant".into(), ..Default::default() };
         let mut s = Session::new(cfg);
         let mut a = asr(vec!["At the", "At the station", "At the train station", "Near the station.", "Next line."]);
         let mut mt = ScriptMt(vec!["在車站", "在車站東口", "靠近車站", "在車站附近。", "下一句。"]);
@@ -1114,13 +1120,19 @@ mod tests {
             s.handle(Event::Final { pcm: vec![0.0; SEC], start: 0 }, &mut a, &mut mt, &mut |c| caps.push(c)).unwrap();
         }
         let shown: Vec<_> = caps.iter().map(|c| (c.id, c.stage, c.translation.as_str())).collect();
-        assert_eq!(shown, [
+        let mut expected = vec![
             (0, Stage::Partial, "在車站"),
             (0, Stage::Partial, "在車站東口"),
+        ];
+        if progressive {
+            expected.extend([(0, Stage::Partial, "靠近車站"), (0, Stage::Streaming, "在車站附近。")]);
+        }
+        expected.extend([
             (0, Stage::Final, "在車站附近。"),
             (1, Stage::Streaming, "下一句。"),
             (1, Stage::Final, "下一句。"),
         ]);
+        assert_eq!(shown, expected);
         assert_eq!(s.entries[0].translation, "在車站附近。");
     }
 
@@ -1460,7 +1472,13 @@ mod tests {
 
     #[test]
     fn a_confirmed_change_finalizes_joint_text_with_context_and_contiguous_audio() {
-        let mut s = Session::new(SessionConfig { target_lang: "zh-hant".into(), ..SessionConfig::default() });
+        for progressive in [false, true] {
+            a_confirmed_change_finalizes_joint_text_with_context_and_contiguous_audio_with_mode(progressive);
+        }
+    }
+
+    fn a_confirmed_change_finalizes_joint_text_with_context_and_contiguous_audio_with_mode(progressive: bool) {
+        let mut s = Session::new(SessionConfig { review_progressive: progressive, target_lang: "zh-hant".into(), ..SessionConfig::default() });
         s.embedder = Some(Box::new(LevelVoice));
         s.segmenter = Some(Box::new(LevelSegmenter));
         s.speaker_commit = true;
@@ -1478,7 +1496,7 @@ mod tests {
         assert_eq!(s.take_review_audio(), [(0, 0..5 * SEC), (1, 5 * SEC..8 * SEC)]);
         assert_eq!(s.speaker_commits, 1);
         assert!(mt.0.last().unwrap().starts_with("en>zh-hant h1 say"));
-        assert!(caps.iter().filter(|c| c.id == 0).all(|c| c.stage != Stage::Streaming));
+        assert_eq!(caps.iter().any(|c| c.id == 0 && c.stage == Stage::Streaming), progressive);
     }
 
     #[test]
