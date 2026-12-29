@@ -54,7 +54,7 @@ $env:CARGO_TARGET_DIR = "C:\t"
 
 ## テスト
 
-ネットワーク不要のコアテスト（プルリクエストで CI が実行するのはこれです）。
+ネットワーク不要のコアテスト。
 
 ```bash
 cargo test -p openlysub-core
@@ -109,7 +109,7 @@ npx --yes @tauri-apps/cli@^2 build --features metal    # macOS
 | `crates/core/` | エンジン非依存のロジック。ティア選択（`tier.rs`）、モデル定義（`registry.rs`）、PFML3 プロンプト（`pfml.rs`）、発話区切り（`endpoint.rs`）、セッション（`session.rs`）、SRT/TXT 出力（`export.rs`） |
 | `src-tauri/src/` | Tauri アプリ本体。`main.rs`（設定・コマンド・トレイ・ホットキー）、`capture.rs`（WASAPI loopback / マイク）、`engine.rs`（whisper.cpp / llama.cpp アダプタ）、`download.rs`（再開可能・SHA-256 検証付きダウンロード）、`hw.rs`（ハードウェア検出） |
 | `src-tauri/capabilities/` | Tauri の権限設定。新しい API を使うときはここも更新します。 |
-| `ui/` | 設定画面とオーバーレイ。ビルド不要の素の HTML/JS/CSS。`ui/i18n.js` に日本語と英語の文言があります。 |
+| `ui/` | `app.js` が設定画面を制御します。各ページは `*-page.js`、翻訳は `i18n.js` にあります。 |
 | `models.json` | モデル定義（URL・サイズ・SHA-256・ティア）。 |
 | `licenses/` | OpenlySub 利用規約（日英）。PLaMo コミュニティライセンス（2026年11月9日改定）は本文を同梱せず、公式ページへのリンクのみを掲載します。 |
 | `scripts/` | リリース・バンドル用の補助スクリプト（`version.sh` は版の表示、`set-version.sh` は版の更新）。 |
@@ -151,32 +151,8 @@ PR は squash マージされ、そのタイトルがリリースノートの「
 
 1. リポジトリを fork し、`main` から作業ブランチを作ります（例: `feat/silero-vad`, `fix/windows-paths`）。
 2. 変更をコミットします。
-3. `main` に向けて Pull Request を英語のタイトルで作成します（タイトルはリリースノートの変更内容になります）。テンプレートのチェックリストに沿って記入してください。
-4. **CI（`cargo test -p openlysub-core`）が通ることが必須です。**
-5. レビューでの指摘に対応します。
-
-`src-tauri/` やネイティブ依存（whisper.cpp / llama.cpp）、バンドル設定に触る変更では、
-レビュー時にメンテナが **`ci:build` ラベル** を付けて Windows / macOS のリリースビルド
-（`.github/workflows/release.yml` の `build` ジョブ）を回すことがあります。fork からの PR でも
-動き、インストーラがその run の artifact として残るので、マージ前に実機でインストールして
-確認できます（`verify` / `publish` はスキップされ、Release は作られません）。ビルドを回して
-ほしい場合は、PR の本文にその旨を書いてください。
-
-自分の fork で先に確かめたい場合は、fork 側で同じドライランを実行できます（成果物は fork に
-残り、上流リポジトリからは見えません）。
-
-```bash
-gh workflow run release.yml --repo <自分のユーザー名>/openlysub --ref <作業ブランチ名>
-```
-
-PR を出す前に、次を確認してください。
-
-- `cargo test -p openlysub-core` が通る。
-- 秘密情報（API キー、トークン、個人情報、ローカルのパス）を含めていない。
-- UI の文言を変更した場合、`ui/i18n.js` の英語と日本語の両方を更新した。
-- 動作やインストール手順が変わる場合、docs/index.html / docs/ja/index.html（利用者向け）と README.md（英語）/ README.ja.md（日本語）（開発者向け）を更新した。
-- ライセンスや利用規約（`licenses/`、PLaMo コミュニティライセンスへのリンク）に関わる変更は、その理由を PR に書いた。
-- `CHANGELOG.md` への追記は不要（リリースノートは PR タイトルから自動生成されます）。
+3. `main` に向けてプルリクエストを作成し、変更点とテスト結果、手動で確認した内容を記載します。
+4. `app/` で `cargo test --locked -p openlysub-core` と `node scripts/tests/session-ui.cjs` を実行します。Windows 版 ZIP は[手動ビルド手順](RELEASING.md)に従ってください。
 
 ### フォーマット
 

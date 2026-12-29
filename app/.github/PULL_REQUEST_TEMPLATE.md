@@ -18,7 +18,7 @@
 
 - [ ] `cargo test -p openlysub-core` passes
 - [ ] I confirmed that it starts with `cargo build -p openlysub` (or `npx --yes @tauri-apps/cli@^2 dev`)
-- [ ] If an installer build is needed, I asked for one with the `ci:build` label in the pull request description
+- [ ] I ran `node scripts/tests/session-ui.cjs` from `app/` and documented any Windows ZIP checks.
 - [ ] Manual checks I performed:
 
 ```text

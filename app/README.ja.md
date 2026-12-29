@@ -1,4 +1,4 @@
-# OpenlySub
+# OpenlySub 0.9.6
 
 OpenlySub は [OverlaySubs](https://github.com/sp-yduck/overlaysubs) をベースにしたオープンソース派生プロジェクトです。
 
@@ -27,6 +27,10 @@ PC 上で再生されるあらゆる音声をリアルタイムで文字起こ�
 
 Windows ポータブル版のビルドと使い方は、[プロジェクトの README](../README.md) を参照してください。
 
+話す言語を日本語に設定すると、長いせりふには「日本語の会話（品質優先）」（Whisper Turbo F16）、素早いやり取りには「日本語の会話（速度優先）」（Haas-ja Q8）を選べます。どちらも FireRed と Silero が必要です。ほかの動画では「標準」や「効果音が多い場面」を試してください。
+
+翻訳を始める前に聞き直し用の音声を残す設定を有効にしてください。停止後に字幕の校正画面で一行ずつ再生し、再認識できます。提案を確認してから字幕を置き換え、別の SRT ファイルに保存します。
+
 ## 目次
 
 - [スクリーンショット](#スクリーンショット)
@@ -49,7 +53,7 @@ Windows ポータブル版のビルドと使い方は、[プロジェクトの R
 | メモリ | 8GB 以上 | 8GB 以上 |
 | 空き容量 | モデルのダウンロード分（[モデルとティア](#モデルとティア)を参照） | 同左 |
 
-- Windows 版は、**Vulkan ランタイムを別途インストールしなくても起動します**。公式ビルド（`--features vulkan`）はロード時に `vulkan-1` をリンクするため、インストーラに Khronos の Vulkan ローダー（`vulkan-1.dll`、Apache-2.0）を同梱しています。Vulkan 対応 GPU やドライバがない PC ではローダーがデバイスを見つけられず、CPU で動作します（CPU ティアのモデルを使うため遅くなります）。
+- Windows 版は、**Vulkan ランタイムを別途インストールしなくても起動します**。公式ビルド（`--features vulkan`）はロード時に `vulkan-1` をリンクするため、配布パッケージに Khronos の Vulkan ローダー（`vulkan-1.dll`、Apache-2.0）を同梱しています。Vulkan 対応 GPU やドライバがない PC ではローダーがデバイスを見つけられず、CPU で動作します（CPU ティアのモデルを使うため遅くなります）。
 - 実用的な速度で動かすには **Vulkan 対応 GPU と最新ドライバを強く推奨します**。ドライバが古いと GPU が使われず、実用的な速度が出ません。
 - Intel Mac 版はありません。32bit Windows、Windows on ARM 版もありません。
 - リリースの自動確認は、ビルド時に `OPENLYSUB_RELEASE_REPOSITORY` で OpenlySub の GitHub リポジトリを設定した場合に有効です。
@@ -57,7 +61,7 @@ Windows ポータブル版のビルドと使い方は、[プロジェクトの R
 ## 仕組み
 
 ```
-WASAPI loopback（Windows）/ ScreenCaptureKit のシステム音声（macOS）/ マイク ─▶ 16kHz mono ─▶ Silero VAD による発話区切り ─▶ whisper.cpp ─▶ PLaMo 3 Translate (llama.cpp) ─▶ オーバーレイ
+WASAPI loopback（Windows）/ ScreenCaptureKit のシステム音声（macOS）/ マイク ─▶ 16kHz mono ─▶ Silero VAD または FireRed による発話区切り ─▶ whisper.cpp ─▶ PLaMo 3 Translate (llama.cpp) ─▶ オーバーレイ
 ```
 
 - `crates/core` はエンジン非依存のロジックです。ティア選択、モデル定義、PFML3 プロンプト、発話区切り、セッション、文単位の翻訳、SRT 出力を持ちます。`cargo test -p openlysub-core` で検証できます。
@@ -76,7 +80,7 @@ WASAPI loopback（Windows）/ ScreenCaptureKit のシステム音声（macOS）/
 - 入力言語の自動判定または固定。訳文言語と「入力が訳文と同じ言語のとき」の言語を選べるので、英⇔日・韓⇔日を同時に扱えます。翻訳中に言語を変更すると、次の発話から反映されます。
 - 直前の発話を文脈として渡し、文単位で訳します。用語集、話題（翻訳のヒント）、日本語の敬体／常体を指定できます。翻訳中に翻訳の調整を変更すると、次の発話から反映されます。
 - 発話中の字幕は変わることがあります。繁体字中国語では「話しながら字幕を更新」で文の途中でも訳文を修正できます。
-- 話者ごとの色分け（任意。「翻訳の調整」にあります）: 複数の人が話しているとき、話者ごとに字幕の色を変えます（登場順に水色・橙・緑・ピンク・ラベンダー・白）。文の途中で別の人が話し始めたときは、そこで字幕を区切ります。アプリに同梱した小さなモデルを2つ使います（3D-Speaker CAM++ 約28MB・Apache-2.0、pyannote segmentation-3.0 約6MB・MIT。インストーラーはその分約34MB大きくなります）。CPU で動き、メモリ使用量が約100MB増えます。次に翻訳を開始したときから反映されます。オフのときは「字幕の表示」の色設定を使います。同時に話している声は分けられず、似た声が同じ色になることがあります。
+- 話者ごとの色分け（任意。「翻訳の調整」にあります）: 複数の人が話しているとき、話者ごとに字幕の色を変えます（登場順に水色・橙・緑・ピンク・ラベンダー・白）。文の途中で別の人が話し始めたときは、そこで字幕を区切ります。アプリに同梱した小さなモデルを2つ使います（3D-Speaker CAM++ 約28MB・Apache-2.0、pyannote segmentation-3.0 約6MB・MIT。配布パッケージーはその分約34MB大きくなります）。CPU で動き、メモリ使用量が約100MB増えます。次に翻訳を開始したときから反映されます。オフのときは「字幕の表示」の色設定を使います。同時に話している声は分けられず、似た声が同じ色になることがあります。
 - 上部の「オーバーレイ」で字幕の表示を切り替えます。「字幕の表示」で見た目を確認できます。 文字サイズ、色、背景、位置を変更できます。
 - ブラウザソース: 「字幕の表示」で「ブラウザソース用に字幕を配信する」をオンにし、表示された URL（既定 `http://127.0.0.1:17777/`）を配信ソフトの「ブラウザソース」に入れます。字幕はアプリで設定した見た目のまま背景透過で表示されます（オーバーレイ全体の背景色は付きません）。位置と大きさは配信ソフト側で調整します。ブラウザソースにカスタム CSS の欄があれば、配信だけ見た目を変えることもできます（例: `:root { --size: 40px !important; }`）。この機能は既定でオフで、この PC（127.0.0.1）からの接続だけを受け付け、接続してきた相手に字幕と見た目の設定を送ります。ポートが使われている場合は同じ場所で変更できます。
 - **字幕の記録と履歴** — SRT の記録、出力、復元、時間補正は実験機能です。「記録準備」で保存先を選び、「待機中」と表示されたら動画の再生と同時にショートカットを押します。途中で一時停止や早送りをせず、通常速度で再生してください。
@@ -95,11 +99,11 @@ WASAPI loopback（Windows）/ ScreenCaptureKit のシステム音声（macOS）/
 | ティア | 判定 | Whisper | PLaMo 3 Translate | 初回ダウンロード量 |
 |---|---|---|---|---|
 | High | VRAM 12GB以上 / Apple Silicon RAM 32GB以上 | large-v3-turbo | 8B Q4_K_M | 約 6.9GB |
-| Mid | VRAM 8GB / Apple Silicon RAM 16GB | large-v3-turbo Q5_0 | 2B Q4_K_M | 約 2.4GB |
-| Low | VRAM 4〜6GB / Apple Silicon RAM 8GB | small | 2B Q4_K_M | 約 2.3GB |
-| CPU | GPU なし、または VRAM 4GB 未満 | base | 0.8B Q4_K_M | 約 0.7GB |
+| Mid | VRAM 8GB / Apple Silicon RAM 16GB | large-v3-turbo | 2B Q4_K_M | 約 3.4GB |
+| Low | VRAM 4〜6GB / Apple Silicon RAM 8GB | large-v3-turbo | 2B Q4_K_M | 約 3.4GB |
+| CPU | GPU なし、または VRAM 4GB 未満 | large-v3-turbo | 0.8B Q4_K_M | 約 2.2GB |
 
-- サイズは `models.json` の宣言サイズの合計（Silero VAD の約 0.9MB を含む）です。空き容量は目安として High 10GB / Mid・Low 5GB / CPU 2GB 以上を確保してください。
+- サイズは `models.json` の宣言サイズの合計（Silero VAD の約 0.9MB を含む）です。空き容量は目安として High 10GB / Mid・Low 5GB / CPU 4GB 以上を確保してください。
 - Mid で 8B ではなく 2B を選んでいるのは、8GB の VRAM に Whisper と 8B Q4_K_M（5.3GB）を同居させるとゲームと併用する余裕がないためです。「モデル管理」で 8B Q3_K_M や 31B に手動で変更できます。
 - 速度チェック（ベンチマーク）は任意です。遅い場合は1段下げたモデルを提案し、そのまま切り替えられます。
 
@@ -121,25 +125,25 @@ npx --yes @tauri-apps/cli@2.12.4 build --features metal
 npx --yes @tauri-apps/cli@2.12.4 build --features cuda
 ```
 
-`cargo install tauri-cli --version "^2" --locked` をして `cargo tauri build` を使っても構いません。CI はビルド時間を短縮するため、プリビルド済みの `npx @tauri-apps/cli@2.12.4` を使っています。
+`cargo install tauri-cli --version "^2" --locked` をして `cargo tauri build` を使っても構いません。
 
-whisper.cpp と llama.cpp はどちらも ggml を含むため、同じプロセスに静的リンクするとシンボルが衝突します。llama.cpp は共有ライブラリとしてリンクし（`llama-cpp-2` の `dynamic-link`）、インストーラに同梱しています。
+whisper.cpp と llama.cpp はどちらも ggml を含むため、同じプロセスに静的リンクするとシンボルが衝突します。llama.cpp は共有ライブラリとしてリンクし（`llama-cpp-2` の `dynamic-link`）、配布パッケージに同梱しています。
 
-- Windows: `src-tauri/libs/*.dll` を `bundle.resources` で同梱します。`src-tauri/libs/` は `.gitignore` 対象なので、バンドル前に llama.cpp のビルド成果物（`target/release/build/llama-cpp-sys-2-*/out/bin/*.dll`）を `src-tauri/libs/` にコピーしてください。`--features vulkan` の場合は、SDK 同梱の Vulkan Runtime インストーラ（SDK 1.4.313.1 以降）が `"%SystemRoot%\System32\vulkan-1.dll"` に置いた Khronos の Vulkan ローダーもコピーします。`openlysub.exe` はロード時に `vulkan-1.dll` を必要とするため、Vulkan 機能付きでビルドしたインストーラにローダーが入っていないと、Vulkan ランタイムのない PC では起動しません。CI の手順は `.github/workflows/release.yml` にあります。
+- Windows 版は [ZIP の作成手順](RELEASING.md) に従い、実行ファイル、必要なライブラリ、Vulkan ローダー、ライセンスをまとめます。
 - macOS: `beforeBundleCommand` が `scripts/stage-dylibs.sh` を実行し、`target/frameworks` に dylib を集めて `bundle.macOS.files` で同梱します。
 - `THIRD_PARTY_NOTICES.md` もバンドルに同梱されます（`src-tauri/tauri.windows.conf.json` / `tauri.macos.conf.json`）。
 - macOS: `src-tauri/Info.plist` はバンドルの生成される Info.plist にマージされます（`bundle.macOS.infoPlist`）。マイクと画面収録／システム音声の利用目的（`NSMicrophoneUsageDescription` / `NSScreenCaptureUsageDescription`）を宣言しています。
 
 ## テスト
 
-ネットワーク不要のコアテストは、プルリクエストで CI（`.github/workflows/ci.yml`）が実行します。
+`app/` でネットワーク不要のコアテストを実行します。
 
 ```bash
 cargo test -p openlysub-core   # ティア選択・モデル定義・PFML3・発話区切り・セッション・SRT
 cargo test -p openlysub        # src-tauri のユニットテスト
 ```
 
-実モデルを使うエンドツーエンドのテストは既定で `ignore` されています（16kHz モノラルの WAV が必要、約 0.7GB のモデルをダウンロードします）。
+実モデルを使うエンドツーエンドのテストは既定で `ignore` されています（16kHz モノラルの WAV が必要、約 2.2GB のモデルをダウンロードします）。
 
 ```bash
 OPENLYSUB_WAV=path/to/16k-mono.wav cargo test -p openlysub -- --ignored

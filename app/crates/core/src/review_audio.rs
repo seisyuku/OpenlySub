@@ -38,6 +38,15 @@ impl ReviewRecording {
         self.encode_wav(start..end)
     }
 
+    /// Return a bounded window and cue offsets in its own sample clock.
+    pub fn review_clip(&self, index: usize) -> Option<(Vec<f32>, Range<usize>)> {
+        let cue = self.sentences.get(&index)?;
+        let start = cue.start.saturating_sub(CONTEXT_SAMPLES);
+        let end = cue.end.saturating_add(CONTEXT_SAMPLES).min(self.samples.len());
+        let pcm = self.samples[start..end].iter().map(|&v| v as f32 / 32768.).collect();
+        Some((pcm, cue.start-start..cue.end-start))
+    }
+
     fn encode_wav(&self, range: Range<usize>) -> Option<Vec<u8>> {
         let pcm = &self.samples[range];
         let bytes = u32::try_from(pcm.len().checked_mul(2)?).ok()?;

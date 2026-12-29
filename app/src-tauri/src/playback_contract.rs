@@ -305,6 +305,7 @@ fn review_live_replay(){
  self.2.push((t,self.1.elapsed().as_micros())); r
  }}
  impl Translator for Meter<'_,dyn Translator+'_>{
+ fn completed(&self)->bool{self.0.completed()}
  fn translate(&mut self,x:&TranslateRequest,p:&mut dyn FnMut(&str))->Result<String,String>{
  let t=self.1.elapsed().as_micros();
  let r=self.0.translate(x,p);
@@ -320,14 +321,16 @@ fn review_live_replay(){
  let path=|id:&str|root.join(&reg.get(id).unwrap().file);
  let sil=path(firered::SILERO);
  let hybrid=std::env::var_os("REPLAY_HYBRID").is_some();
- let id=if hybrid { "whisper-large-v3-turbo" } else { speech_asr::HAAS };
+ let speed=std::env::var_os("REPLAY_SPEED").is_some();
+ let id=if speed { speech_asr::HAAS } else if hybrid { "whisper-large-v3-turbo" } else { speech_asr::HAAS };
  let mut asr=Recognition::load(id,&path(id),&sil,true,8).unwrap();
  let mut mt=engine::Plamo::load(&path("plamo-3-translate-8b-q4_k_m"),999,8).unwrap();
  let bundled=std::env::current_exe().unwrap().parent().unwrap().join("speaker-models");
  let model=|k|bundled.join(&reg.models.iter().find(|m|m.kind==k).unwrap().file);
+ let fixtures=std::env::var_os("REPLAY_FIXTURES").map(PathBuf::from).unwrap_or_else(||root.clone());
  let list=fs::read_to_string(std::env::var("LIST").unwrap()).unwrap();
  for name in list.split_whitespace(){
- let pcm:Vec<f32>=fs::read(root.join("pcm").join(format!("{name}.pcm"))).unwrap().chunks_exact(2).map(|b|i16::from_le_bytes([b[0],b[1]])as f32/32768.).collect();
+ let pcm:Vec<f32>=fs::read(fixtures.join("pcm").join(format!("{name}.pcm"))).unwrap().chunks_exact(2).map(|b|i16::from_le_bytes([b[0],b[1]])as f32/32768.).collect();
  let mut ec=FIRE_ANIME.endpoint();
  let mut vad=firered::session_vad(&sil,true,&mut ec,||panic!()).unwrap();
  let opt=|key:&str,val:usize|std::env::var(key).ok().map_or(val,|x|x.parse().unwrap());
@@ -335,8 +338,10 @@ fn review_live_replay(){
  ec.silence_ms=opt("QUIET",ec.silence_ms);
  ec.partial_every_ms=opt("PART",ec.partial_every_ms);
  eprintln!("LAB {} {} {}",ec.batch_frames,ec.silence_ms,ec.partial_every_ms);
- let mut ep=Endpointer::new(ec);
- let mut s=Session::new(SessionConfig{source_lang:Some("ja".into()),target_lang:"zh-hant".into(),senshi_correction:true,review_noise_filter:true,review_progressive:true,review_f1:hybrid,glossary:serde_json::from_slice(&fs::read(root.join("terms.json")).unwrap()).unwrap(),..Default::default()});
+ let mut ep=Endpointer::new(ec).with_early_draft(speed).adaptive_turns(speed);
+ let mut s=Session::new(SessionConfig{source_lang:Some("ja".into()),target_lang:"zh-hant".into(),senshi_correction:true,review_noise_filter:true,review_progressive:true,review_f1:hybrid,glossary:serde_json::from_slice(&fs::read(fixtures.join("terms.json")).unwrap()).unwrap(),..Default::default()});
+ s.stream_drafts=speed;
+ s.protect_turns = speed;
  s.embedder=Some(Box::new(engine::Voice::load(&model(Kind::Speaker),2).unwrap()));
  s.segmenter=Some(Box::new(engine::Segmentation::load(&model(Kind::Segmentation),2).unwrap()));
  s.speaker_commit=true;
@@ -346,6 +351,7 @@ fn review_live_replay(){
  writeln!(out,"{}",json!({"begin":name,"len":pcm.len()})).unwrap();
  std::thread::scope(|scope|{
  let (tx,rx)=std::sync::mpsc::channel();
+ let queued=s.finals.clone();
  let cm=&committed;
  let audio=&pcm;
  scope.spawn(move||{
@@ -355,13 +361,14 @@ fn review_live_replay(){
  if live {std::thread::sleep(Duration::from_secs_f64(pos as f64/16000.).saturating_sub(clock.elapsed()));}
  ep.commit(cm.load(Ordering::SeqCst));
  let mut add=|p:&[f32]|scores.extend_from_slice(p);
- if chunk.is_empty(){ep.finish(&mut *vad,&mut events,&mut add).unwrap();for ev in events.drain(..){tx.send((pos,ev,clock.elapsed().as_micros())).unwrap();}break;}
+ if chunk.is_empty(){ep.finish(&mut *vad,&mut events,&mut add).unwrap();for ev in events.drain(..){tx.send((queued.track(&ev),pos,ev,clock.elapsed().as_micros())).unwrap();}break;}
  ep.push_with_scores(chunk,&mut *vad,&mut events,&mut add).unwrap();
- for ev in events.drain(..){tx.send((pos,ev,clock.elapsed().as_micros())).unwrap();}
+ for ev in events.drain(..){tx.send((queued.track(&ev),pos,ev,clock.elapsed().as_micros())).unwrap();}
  }});
  while let Ok(first)=rx.recv(){
  let batch:Vec<_>=std::iter::once(first).chain(rx.try_iter()).collect();let n=batch.len();
- for (i,(pos,ev,ready)) in batch.into_iter().enumerate(){
+ for (i,(marker,pos,ev,ready)) in batch.into_iter().enumerate(){
+ drop(marker);
  if !ev.is_final()&&i+1<n{continue;}
  s.tick(pos-seen);seen=pos;
  let b=ev.start()+ev.pcm().len();let a=ev.start().max(s.committed()).min(b);

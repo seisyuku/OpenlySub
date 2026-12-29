@@ -84,7 +84,7 @@ button.busy::before { content: ""; display: inline-block; width: 11px; height: 1
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
-.ok { color: var(--ok); }
+.ok { color: var(--status-ink); }
 .badge { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); color: var(--muted); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: 1px; }
 .dot.warn { background: var(--warn); }
@@ -280,7 +280,7 @@ button.help-trigger {
   display: inline-grid; place-items: center; vertical-align: middle;
   border-radius: 50%; margin-inline-start: 8px; padding: 0; min-width: 0;
   width: 22px; height: 22px; border: 1px solid currentColor;
-  font: 650 14px/1 system-ui; background: transparent; color: var(--accent);
+  font: 650 14px/1 system-ui; background: transparent; color: var(--help-ink);
 }
 button.help-trigger:hover:not(:disabled), button.help-trigger:focus-visible {
   background: #304390; color: white; outline: 2px solid #92b1ef;
@@ -372,3 +372,19 @@ h3:has(> .help-trigger), h2:has(> .help-trigger), b:has(> .help-trigger) {
   #help-content:has(> .scene-guide) p { margin:7px 0; line-height:1.45; }
   #help-dialog:has(.scene-guide) form { margin-top:10px; }
 }
+
+:root { --help-ink: #066354; --status-ink: #126737; }
+:root[data-theme="darkTheme"] { --help-ink: #81e6c6; --status-ink: #76dfa5; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="lightTheme"]) { --help-ink: #81e6c6; --status-ink: #76dfa5; }
+}
+
+dialog.recheck {
+  width: min(640px, 88vw); padding: 22px; background: var(--card); color: var(--fg);
+  border: 1px solid var(--border); border-radius: 14px; overflow-wrap: anywhere;
+}
+dialog.recheck::backdrop { background: #09162d99; }
+.recheck .comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.recheck .comparison > * { min-width: 0; background: var(--bg); border-radius: 8px; padding: 14px; }
+.recheck .row { justify-content: flex-end; margin-top: 18px; }
+.recheck p { user-select: text; margin: 8px 0; }

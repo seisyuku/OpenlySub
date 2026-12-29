@@ -2,6 +2,10 @@
 mod capture;
 mod download;
 mod engine;
+mod engines;
+#[cfg(test)]
+use engines::with_cpu_retry;
+use engines::{ensure_engines, EngineConfig, Engines, Recognition};
 mod firered;
 mod hw;
 mod lifecycle;
@@ -14,6 +18,7 @@ mod settings_commit;
 mod single_instance;
 mod speech_asr;
 mod review_audio;
+mod recheck;
 mod update;
 mod visibility;
 use visibility::{Intent, Visibility};
@@ -185,6 +190,7 @@ struct Settings {
     selection: Option<Selection>,
     source: Source,
     session: SessionConfig,
+    speed_priority: bool,
     vad: VadSettings,
     /// Where each model runs. Auto uses the GPU when this build has the backend and the hardware
     /// probe found one. VAD has no setting: whisper.cpp forces the GPU VAD off upstream.
@@ -219,6 +225,7 @@ impl Default for Settings {
             selection: None,
             source: Source::System { device: None },
             session: SessionConfig::default(),
+            speed_priority: false,
             vad: VadSettings::default(),
             asr_device: Device::Auto,
             translator_device: Device::Auto,
@@ -254,57 +261,6 @@ impl Settings {
         openlysub_core::device::apply_legacy(&mut self.asr_device, &mut self.translator_device, whisper_gpu, gpu_layers);
         self.whisper_gpu = None;
         self.gpu_layers = None;
-    }
-}
-
-/// The model files and device settings the loaded engines were requested with. Kept next to them
-/// so a settings change reloads the models, and stored as *requested* even when a GPU load fell
-/// back to the CPU: recomputing it from what actually loaded would retry a broken or missing GPU
-/// on every launch.
-#[derive(PartialEq, Eq)]
-struct EngineConfig {
-    files: Vec<(String, String, u64, std::time::SystemTime)>,
-    ids: Selection,
-    models_dir: PathBuf,
-    asr_gpu: bool,
-    gpu_layers: u32,
-}
-
-impl EngineConfig {
-    fn translation_key(&self) -> impl serde::Serialize + '_ {
-        // ensure_engines records ASR, translator and VAD in that order.
-        (&self.ids.translator, &self.files[1])
-    }
-}
-
-struct Engines {
-    effective: (bool, u32),
-    cfg: EngineConfig,
-    asr: Recognition,
-    vad_path: PathBuf,
-    mt: engine::Plamo,
-}
-
-enum Recognition {
-    Whisper(engine::Whisper),
-    Speech(speech_asr::Speech),
-}
-
-impl Recognition {
-    fn load(id: &str, model: &std::path::Path, vad: &std::path::Path, gpu: bool, threads: usize) -> Result<Self, String> {
-        match id {
-            speech_asr::HAAS | speech_asr::HAAS_F16 => Ok(Self::Speech(speech_asr::Speech::load(model, gpu, threads)?)),
-            _ => Ok(Self::Whisper(engine::Whisper::load(model, vad, gpu, threads)?)),
-        }
-    }
-}
-
-impl Asr for Recognition {
-    fn transcribe(&mut self, pcm: &[f32], lang: Option<&str>, prompt: &str) -> Result<openlysub_core::session::Transcript, String> {
-        match self {
-            Self::Whisper(model) => model.transcribe(pcm, lang, prompt),
-            Self::Speech(model) => model.transcribe(pcm, lang, prompt),
-        }
     }
 }
 
@@ -636,77 +592,6 @@ fn delete_model(app: AppHandle, st: State<App>, id: String) -> Result<(), String
     std::fs::remove_file(dir.join(m.file)).map_err(|e| e.to_string())
 }
 
-fn ensure_engines(app: &AppHandle, st: &App, s: &Settings) -> Result<(), String> {
-    let _files = st.model_files.try_lock().map_err(|_| "E_SESSION_BUSY")?;
-    let reg = registry(app)?;
-    let sel = preflight::engines(&reg, s.selection.clone().ok_or("no models selected")?)?;
-    // Before the first probe, try the GPU as usual and retain CPU retry.
-    let cache = hw::cached(&config_dir(app));
-    let gpu = GPU_BUILD && cache.as_ref().map_or(true, |c| c.hardware.gpu.is_some());
-    let dir = models_dir(app, s);
-    let mut files = Vec::new();
-    for id in [&sel.asr, &sel.translator, &sel.vad] {
-        let m = reg.get(id).ok_or_else(|| format!("unknown model {id}"))?;
-        let meta = dir.join(&m.file).metadata().map_err(|_| format!("model {id} not downloaded"))?;
-        if !meta.is_file() || meta.len() != m.size { return Err(format!("model {id} not downloaded")); }
-        if m.kind == Kind::Vad { preflight::check_vad(&dir.join(&m.file), m)?; }
-        files.push((m.file.clone(), m.sha256.clone(), meta.len(), meta.modified().map_err(|e| e.to_string())?));
-    }
-    let cfg = EngineConfig {
-        files,
-        ids: sel,
-        models_dir: dir,
-        asr_gpu: s.asr_device.uses_gpu(gpu),
-        // llama.cpp takes a layer count rather than a flag: all layers on the GPU, or none.
-        gpu_layers: if s.translator_device.uses_gpu(gpu) { 999 } else { 0 },
-    };
-    let mut eng = st.engines.lock().unwrap();
-    // Compare the requested config: after a CPU fallback the loaded engines are on the CPU but a
-    // machine whose GPU driver is broken must not retry the GPU load on every launch.
-    if let Some(cached) = eng.as_ref().filter(|e| e.cfg == cfg) {
-        log::debug!("cached ASR GPU / translator layers: {:?}", cached.effective);
-        return Ok(());
-    }
-    preflight::advise(&cfg, cache.as_ref());
-    let old = eng.take();
-    drop(eng);
-    drop(old);
-    log::info!("loading models {:?}, asr_gpu {}, gpu_layers {}", cfg.ids, cfg.asr_gpu, cfg.gpu_layers);
-    let (asr, vad_path, mt, effective) = load_engines(&reg, &cfg)?;
-    log::info!("models loaded");
-    *st.engines.lock().unwrap() = Some(Engines { cfg, asr, vad_path, mt, effective });
-    Ok(())
-}
-
-/// Loads both models, retrying everything on the CPU when a GPU load fails: a machine with no
-/// usable GPU (no driver, basic display adapter, a VM) must still get subtitles, and a load error
-/// would otherwise leave the app unable to start translating at all. Both are retried rather than
-/// the one that failed: the first engine may already hold a GPU context on the backend that just
-/// failed, and a half-GPU/half-CPU pair is harder to reason about than the documented CPU setup.
-fn load_engines(reg: &Registry, cfg: &EngineConfig) -> Result<(Recognition, PathBuf, engine::Plamo, (bool, u32)), String> {
-    let path = |id: &str, kind: Kind| reg.get(id).filter(|m| m.kind == kind)
-        .filter(|m| download::present(&cfg.models_dir.join(&m.file), m.size)).map(|m| cfg.models_dir.join(&m.file)).ok_or(format!("model {id} not downloaded"));
-    let (asr, vad, mt) = (path(&cfg.ids.asr, Kind::Asr)?, path(&cfg.ids.vad, Kind::Vad)?, path(&cfg.ids.translator, Kind::Translator)?);
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    let load = |asr_gpu: bool, gpu_layers: u32| {
-        let asr = Recognition::load(&cfg.ids.asr, &asr, &vad, asr_gpu, threads)?;
-        let mt = engine::Plamo::load(&mt, gpu_layers, threads)?;
-        Ok::<_, String>((asr, vad.clone(), mt, (asr_gpu, gpu_layers)))
-    };
-    with_cpu_retry(cfg.asr_gpu, cfg.gpu_layers, load)
-}
-
-fn with_cpu_retry<T>(gpu: bool, layers: u32, load: impl Fn(bool, u32) -> Result<T, String>) -> Result<T, String> {
-    match load(gpu, layers) {
-        Ok(engines) => Ok(engines),
-        Err(gpu_err) if gpu || layers > 0 => {
-            log::error!("loading the models with the GPU failed ({gpu_err}); retrying on the CPU");
-            load(false, 0).map_err(|cpu_err| format!("GPU load failed ({gpu_err}), and the CPU retry failed too ({cpu_err})"))
-        }
-        Err(err) => Err(err),
-    }
-}
-
 #[derive(Serialize)]
 struct Bench {
     rtf: f32,
@@ -889,13 +774,17 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
     };
     log::info!("start: {kind}, {} device", if device.is_some() { "chosen" } else { "default" });
     let (audio_tx, audio_rx) = mpsc::channel::<Vec<f32>>();
-    let (ev_tx, ev_rx) = mpsc::channel::<(Event, usize, Option<openlysub_core::gap_audio::Gap>)>();
+    let finals = openlysub_core::session::FinalQueue::default();
+    let queued = finals.clone();
+    let (ev_tx, ev_rx) = mpsc::channel::<(Option<openlysub_core::session::FinalMarker>, Event, usize, Option<openlysub_core::gap_audio::Gap>)>();
 
     let (vad_path, selection) = {
         let engines = st.engines.lock().unwrap();
         let engine = engines.as_ref().ok_or("models not loaded")?;
         (engine.vad_path.clone(), engine.cfg.ids.clone())
     };
+    let speed = !ticket.deferred && s.speed_priority && s.session.source_lang.as_deref() == Some("ja")
+        && s.selection.as_ref().is_some_and(|ids| ids.asr == speech_asr::HAAS && ids.vad == firered::ID);
     let mut endpoint = s.vad.endpoint();
     let fire = s.selection.as_ref().is_some_and(|sel| sel.vad == firered::ID);
     let mut vad = firered::session_vad(&vad_path, fire, &mut endpoint, || {
@@ -941,7 +830,7 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
     let capture_review = retain_audio.then(|| st.history.clone());
     let producer = move || -> Result<(), String> {
         let mut capture = Some(cap);
-        let mut ep = Endpointer::new(endpoint);
+        let mut ep = Endpointer::new(endpoint).with_early_draft(speed).adaptive_turns(speed);
         let mut gap_audio = can_recover.then(|| openlysub_core::gap_audio::GapAudio::new(endpoint.max_ms, endpoint.threshold));
         let mut out = Vec::new();
         let mut pos = 0;
@@ -967,7 +856,7 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
                     })?;
                     for event in out {
                         let gap = gap_audio.as_mut().and_then(|audio| audio.between(&event));
-                        if ev_tx.send((event, pos, gap)).is_err() { break; }
+                        if ev_tx.send((queued.track(&event), event, pos, gap)).is_err() { break; }
                     }
                     return Ok(());
                 }
@@ -993,7 +882,7 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
             })?;
             for e in out.drain(..) {
                 let gap = gap_audio.as_mut().and_then(|audio| audio.between(&e));
-                if ev_tx.send((e, pos, gap)).is_err() {
+                if ev_tx.send((queued.track(&e), e, pos, gap)).is_err() {
                     return Ok(());
                 }
             }
@@ -1025,6 +914,9 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
     let mut incomplete = false;
     let consumer = || {
         let mut session = Session::new(s.session.clone());
+        session.finals = finals;
+        session.stream_drafts = speed;
+        session.protect_turns = speed;
         if deferred { session.defer_translation(); }
         session.on_commit(move |entry, span| {
             if !deferred { history.lock().unwrap().commit(session_id, entry, span); }
@@ -1062,7 +954,8 @@ fn run_session(app: &AppHandle, ticket: &Ticket, s: Settings, options: Option<re
             let batch: Vec<_> = std::iter::once(first).chain(ev_rx.try_iter()).collect();
             let n = batch.len();
             let recover = session.cfg.recover_short_turns && session.cfg.source_lang.as_deref() == Some("ja");
-            for (i, (ev, pos, gap)) in batch.into_iter().enumerate() {
+            for (i, (marker, ev, pos, gap)) in batch.into_iter().enumerate() {
+                drop(marker);
                 let handle = ev.is_final() || i == n - 1;
                 if !handle && !(recover && gap.is_some()) {
                     continue;
@@ -1810,7 +1703,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            snapshot, save_settings, detect, download, delete_model, benchmark, start, start_srt, cue_srt, cancel_arm, save_calibrated, complete_srt, recover_srt, stop, history, history_snapshot, export_history, begin_history_review, export_history_review, set_review_audio_next, history_review_audio, clear_history_review_audio, terms_text, accept_terms, set_click_through, reset_overlay_position, open_url, show_overlay, set_overlay_preview, check_update, download_update, install_update, startup_error, audio_apps, ui_error, read_log, save_log
+            snapshot, save_settings, detect, download, delete_model, benchmark, start, start_srt, cue_srt, cancel_arm, save_calibrated, complete_srt, recover_srt, stop, history, history_snapshot, export_history, begin_history_review, recheck::recheck_caption, export_history_review, set_review_audio_next, history_review_audio, clear_history_review_audio, terms_text, accept_terms, set_click_through, reset_overlay_position, open_url, show_overlay, set_overlay_preview, check_update, download_update, install_update, startup_error, audio_apps, ui_error, read_log, save_log
         ])
         .build(tauri::generate_context!())
         .expect("error while building openlysub")

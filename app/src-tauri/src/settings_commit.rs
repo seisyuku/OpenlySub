@@ -1,6 +1,49 @@
 use super::*;
 use std::path::Path;
 
+/// Salvage independently typed fields when an old enum value or type is no longer accepted.
+/// Keep the original bytes until the next explicit save, with a separate backup for recovery.
+fn recover_fields(path: &Path, body: &str) -> std::io::Result<Option<Settings>> {
+    use serde_json::{Map, Value};
+    use std::io::Write;
+    let Ok(Value::Object(fields)) = serde_json::from_str(body) else { return Ok(None) };
+    let mut valid = Map::new();
+    for (key, value) in fields {
+        if matches!(key.as_str(), "session" | "vad") && value.is_object() {
+            let mut group = Map::new();
+            for (name, item) in value.as_object().unwrap() {
+                let probe = serde_json::json!({ (key.clone()): { (name.clone()): item } });
+                if serde_json::from_value::<Settings>(probe).is_ok() {
+                    group.insert(name.clone(), item.clone());
+                }
+            }
+            valid.insert(key, Value::Object(group));
+        } else if serde_json::from_value::<Settings>(serde_json::json!({ (key.clone()): value })).is_ok() {
+            valid.insert(key, value);
+        }
+    }
+    let Ok(settings) = serde_json::from_value(Value::Object(valid)) else { return Ok(None) };
+    for index in 0.. {
+        let ext = if index == 0 { "json.bak".into() } else { format!("json.bak.{index}") };
+        let file = path.with_extension(ext);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&file) {
+            Ok(mut out) => {
+                out.write_all(body.as_bytes())?;
+                out.sync_all()?;
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if std::fs::read(&file).is_ok_and(|old| old == body.as_bytes()) { break; }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    log::warn!("Recovered readable settings and preserved a backup.");
+    Ok(Some(settings))
+}
+
+
+
 pub(super) fn load(path: &Path) -> std::io::Result<Settings> {
     let mut s: Settings = match std::fs::read_to_string(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
@@ -8,6 +51,7 @@ pub(super) fn load(path: &Path) -> std::io::Result<Settings> {
         Ok(j) => match serde_json::from_str(&j) {
             Ok(s) => s,
             Err(e) => {
+                if let Some(valid) = recover_fields(path, &j)? { valid } else {
                 // Keep the unreadable file instead of silently overwriting it on the next save.
                 let mut backup = path.with_extension("json.bak");
                 let mut index = 0;
@@ -18,6 +62,7 @@ pub(super) fn load(path: &Path) -> std::io::Result<Settings> {
                 std::fs::rename(path, backup)?;
                 log::error!("settings.json: {e}; invalid file backed up");
                 Settings::default()
+                }
             }
         },
     };
@@ -213,4 +258,32 @@ mod tests {
         assert_eq!(fs::read_to_string(path.with_extension("json.bak")).unwrap(), "{");
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn damaged_fields_do_not_reset_other_preferences() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("repair-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    let p = dir.join("settings.json");
+    let raw = r#"{"asr_device":"invalid","translator_device":"cpu","models_dir":"D:/模型","hotkey":"F8","ui_lang":"ja","session":{"target_lang":"zh","review_progressive":false,"form":123,"glossary":[["A","B"]]},"vad":{"preset_id":"deprecated","silence_ms":450}}"#;
+    fs::write(&p, raw).unwrap();
+    fs::write(p.with_extension("json.bak"), "older").unwrap();
+    for _ in 0..2 {
+        let s = load(&p).unwrap();
+        assert_eq!(s.asr_device, Device::Auto);
+        assert_eq!(s.translator_device, Device::Cpu);
+        assert_eq!(s.hotkey,"F8");
+        assert_eq!(s.ui_lang,"ja");
+        assert_eq!(s.models_dir,Some(PathBuf::from("D:/模型")));
+        assert!(!s.session.review_progressive);
+        assert_eq!(s.session.target_lang, "zh-hant");
+        assert_eq!(s.session.glossary.len(),1);
+        assert_eq!(s.vad.silence_ms,450);
+    }
+    assert_eq!(fs::read_to_string(&p).unwrap(),raw);
+    assert_eq!(fs::read_to_string(p.with_extension("json.bak")).unwrap(),"older");
+    assert_eq!(fs::read_to_string(p.with_extension("json.bak.1")).unwrap(),raw);
+    assert!(!p.with_extension("json.bak.2").exists());
+    fs::remove_dir_all(dir).unwrap();
 }

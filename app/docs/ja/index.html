@@ -76,7 +76,9 @@
     <div class="wrap sec">
       <h2 id="download-h">入手方法</h2>
       <div class="sec-body">
-        <p>Windows ポータブル版のビルド手順は、プロジェクトの README を参照してください。</p>
+        <p><a href="https://github.com/seisyuku/OpenlySub/releases">Windows x64 版 ZIP をダウンロード</a></p>
+        <p>話す言語を日本語に設定すると、長いせりふには「日本語の会話（品質優先）」（Whisper Turbo F16）、素早いやり取りには「日本語の会話（速度優先）」（Haas-ja Q8）を選べます。どちらも FireRed と Silero が必要です。ほかの動画では「標準」や「効果音が多い場面」を試してください。</p>
+        <p>翻訳を始める前に聞き直し用の音声を残す設定を有効にしてください。停止後に字幕の校正画面で一行ずつ再生し、再認識できます。提案を確認してから字幕を置き換え、別の SRT ファイルに保存します。</p>
         <p><a href="../../../README.md">プロジェクトの README</a></p>
       </div>
     </div>
@@ -91,12 +93,12 @@
           <li>
             <span class="tc" aria-hidden="true">00:00:00,000 --&gt; 00:01:00,000</span>
             <strong>ダウンロード</strong>
-            <p>上の一覧から、お使いの PC に合ったファイルをクリックします。</p>
+            <p><a href="https://github.com/seisyuku/OpenlySub/releases">GitHub Releases</a> から Windows x64 版の ZIP をダウンロードします。</p>
           </li>
           <li>
             <span class="tc" aria-hidden="true">00:01:00,000 --&gt; 00:02:00,000</span>
             <strong>実行</strong>
-            <p>Windows は <code>.exe</code> を実行、macOS は <code>.dmg</code> を開いて「OpenlySub」を「アプリケーション」にドラッグします。</p>
+            <p>ZIP を新しいフォルダーにすべて展開し、<code>openlysub.exe</code> を起動します。</p>
           </li>
           <li>
             <span class="tc" aria-hidden="true">00:02:00,000 --&gt; 00:15:00,000</span>
@@ -201,8 +203,7 @@
         <div class="block">
           <p>
             音声・文字起こし・翻訳データは外部に送信されません。テレメトリはありません。
-            通信はモデルのダウンロード、起動時に新しいリリースがあるかを確認する GitHub API への匿名のリクエスト 1 回、そして（オフにしていなければ）そのリリースのインストーラーの GitHub からのダウンロードだけです（いずれもアカウント・トークン・個人データは送信しません。失敗しても何も起きません）。
-            モデルをダウンロードした後はオフラインでも動作します。
+            モデルのダウンロードにはインターネット接続が必要です。準備が済めば、音声認識と翻訳はオフラインでも使えます。
           </p>
         </div>
       </div>
@@ -269,8 +270,8 @@
           </table>
         </div>
         <p>
-          Windows 版のインストーラには <strong>Vulkan ローダー</strong>が含まれているため、Vulkan 対応 GPU やドライバがない PC でも起動し、CPU で動作します（遅くなります）。実用的な速度で動かすには <strong>Vulkan 対応 GPU と最新ドライバを推奨</strong>します。ドライバが古いと GPU が使われず、実用的な速度が出ません。
-          配布は <strong>GitHub Releases のみ</strong>です。起動時に新しいリリースがあるかを確認して通知し、オフにしていなければインストーラーをバックグラウンドでダウンロードします（インストールは操作したときだけ行います）。
+          Windows 版の ZIPには <strong>Vulkan ローダー</strong>が含まれているため、Vulkan 対応 GPU やドライバがない PC でも起動し、CPU で動作します（遅くなります）。実用的な速度で動かすには <strong>Vulkan 対応 GPU と最新ドライバを推奨</strong>します。ドライバが古いと GPU が使われず、実用的な速度が出ません。
+          更新版は GitHub Releases で確認してください。
         </p>
 
         <div class="block">
@@ -278,7 +279,6 @@
           <p>
             初回セットアップで、PC の性能に合わせたモデルを Hugging Face から自動でダウンロードします。
             <strong>Hugging Face のアカウントもトークンも不要です。</strong> 中断しても続きから再開でき、SHA-256 で検証されます。
-            モデルをダウンロードした後はオフラインでも動作します。
           </p>
           <div class="table-scroll">
             <table>
@@ -288,9 +288,9 @@
               </thead>
               <tbody>
                 <tr><th scope="row">High</th><td>Whisper large-v3-turbo + PLaMo 3 Translate 8B</td><td class="num">約 6.9GB</td><td class="num">10GB 以上</td></tr>
-                <tr><th scope="row">Mid</th><td>Whisper large-v3-turbo (Q5_0) + PLaMo 3 Translate 2B</td><td class="num">約 2.4GB</td><td class="num">5GB 以上</td></tr>
-                <tr><th scope="row">Low</th><td>Whisper small + PLaMo 3 Translate 2B</td><td class="num">約 2.3GB</td><td class="num">5GB 以上</td></tr>
-                <tr><th scope="row">CPU</th><td>Whisper base + PLaMo 3 Translate 0.8B</td><td class="num">約 0.7GB</td><td class="num">2GB 以上</td></tr>
+                <tr><th scope="row">Mid</th><td>Whisper large-v3-turbo + PLaMo 3 Translate 2B</td><td class="num">約 3.4GB</td><td class="num">5GB 以上</td></tr>
+                <tr><th scope="row">Low</th><td>Whisper large-v3-turbo + PLaMo 3 Translate 2B</td><td class="num">約 3.4GB</td><td class="num">5GB 以上</td></tr>
+                <tr><th scope="row">CPU</th><td>Whisper large-v3-turbo + PLaMo 3 Translate 0.8B</td><td class="num">約 2.2GB</td><td class="num">2GB 以上</td></tr>
               </tbody>
             </table>
           </div>
@@ -381,7 +381,7 @@
         </details>
         <details>
           <summary>GPU がない PC でも動きますか？</summary>
-          <p>動きます。Windows 版のインストーラには Vulkan ローダーが含まれているため、Vulkan 対応 GPU やドライバがない PC でも起動し、CPU で動作します。「PCの性能を調べる」で選ばれる CPU ティアのモデル（Whisper base + PLaMo 0.8B）を使い、「モデル管理」で Whisper / PLaMo の「実行先」を「CPU」にしてください（VAD は常に CPU で動作します）。動作しますが GPU より遅くなるため、リアルタイムに間に合わない場合はより小さいモデルに切り替えてください。</p>
+          <p>動きます。Windows 版の ZIPには Vulkan ローダーが含まれているため、Vulkan 対応 GPU やドライバがない PC でも起動し、CPU で動作します。「PCの性能を調べる」で選ばれる CPU ティアのモデル（Whisper large-v3-turbo + PLaMo 0.8B）を使い、「モデル管理」で Whisper / PLaMo の「実行先」を「CPU」にしてください（VAD は常に CPU で動作します）。動作しますが GPU より遅くなるため、リアルタイムに間に合わない場合はより小さいモデルに切り替えてください。</p>
         </details>
         <details>
           <summary>macOS でシステム音声を取り込めません。</summary>
@@ -405,7 +405,7 @@
         </details>
         <details>
           <summary>新しいバージョンに更新するには？</summary>
-          <p><a href="../../../README.md">プロジェクトの README</a></p>
+          <p>OpenlySub を終了し、同じ<a href="https://github.com/seisyuku/OpenlySub/releases">リリース</a>から Windows x64 版の ZIP と SHA256SUMS.txt を取得します。ハッシュ値を確認してから新しいフォルダーに展開し、<code>openlysub.exe</code> を起動します。新しい設定を適用するには視聴シーンを選び直してください。</p>
         </details>
       </div>
     </div>
@@ -432,7 +432,7 @@
       同梱している whisper.cpp / llama.cpp / ggml などのサードパーティライセンスは
       <a href="../../THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a> にまとめています。
     </p>
-    <p>OpenlySub 0.9.5。© 2026 OverlaySubs and OpenlySub contributors。</p>
+    <p>OpenlySub 0.9.6。© 2026 OverlaySubs and OpenlySub contributors。</p>
   </div>
 </footer>
 </body>

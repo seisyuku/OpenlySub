@@ -78,6 +78,9 @@ pub struct Endpointer {
     buf: Vec<f32>,
     silent: usize,
     voiced: usize,
+    adaptive: bool,
+    first_partial_ms: usize,
+    sent_partial: bool,
     since_partial: usize,
     /// Stream position of the next sample pushed into `buf`, and of `buf[0]`.
     pos: usize,
@@ -86,7 +89,19 @@ pub struct Endpointer {
 
 impl Endpointer {
     pub fn new(cfg: EndpointConfig) -> Self {
-        Self { cfg, pending: Vec::new(), pre: Vec::new(), buf: Vec::new(), silent: 0, voiced: 0, since_partial: 0, pos: 0, start: 0 }
+        Self { adaptive: false, first_partial_ms: cfg.partial_every_ms, sent_partial: false, cfg, pending: Vec::new(), pre: Vec::new(), buf: Vec::new(), silent: 0, voiced: 0, since_partial: 0, pos: 0, start: 0 }
+    }
+
+    /// Opt in only for the live Japanese Haas/FireRed speed preset.
+    pub fn adaptive_turns(mut self, enabled: bool) -> Self {
+        self.adaptive = enabled;
+        self
+    }
+
+    /// Advance only the first draft after a speech boundary.
+    pub fn with_early_draft(mut self, enabled: bool) -> Self {
+        if enabled { self.first_partial_ms = self.cfg.partial_every_ms.min(600); }
+        self
     }
 
     /// The session committed everything before stream position `pos`: drop that audio from the running
@@ -163,7 +178,9 @@ impl Endpointer {
             if speaking { self.voiced += frame.len(); }
             self.since_partial += frame.len();
             let eligible = self.voiced > 0 && ms(self.voiced) >= self.cfg.min_speech_ms;
-            let quiet = ms(self.silent) >= self.cfg.silence_ms;
+            let quick = self.adaptive && self.sent_partial && eligible
+                && (1280..=3200).contains(&ms(self.voiced)) && self.cfg.silence_ms == 350;
+            let quiet = ms(self.silent) >= if quick { 192 } else { self.cfg.silence_ms };
             if quiet || ms(self.buf.len()) >= self.cfg.max_ms {
                 let mut pcm = std::mem::take(&mut self.buf);
                 let overlap = if !quiet && self.silent == 0 && eligible {
@@ -171,6 +188,10 @@ impl Endpointer {
                 } else { 0 };
                 if eligible {
                     let padding = (self.cfg.post_roll_ms * RATE / 1000).min(self.silent);
+                    if quick && quiet && padding == 0 {
+                        // Carry only the trimmed silence, never previously captioned speech.
+                        self.pre = pcm[pcm.len()-self.silent..].to_vec();
+                    }
                     pcm.truncate((pcm.len() - self.silent + padding).max(1));
                     if overlap > 0 {
                         self.buf.extend_from_slice(&pcm[pcm.len() - overlap..]);
@@ -183,7 +204,10 @@ impl Endpointer {
                 self.silent = 0;
                 self.voiced = 0;
                 self.since_partial = 0;
-            } else if !finishing && eligible && ms(self.since_partial) >= self.cfg.partial_every_ms {
+                self.sent_partial = false;
+            } else if !finishing && eligible && ms(self.since_partial) >=
+                (if self.sent_partial { self.cfg.partial_every_ms } else { self.first_partial_ms }) {
+                self.sent_partial = true;
                 out.push(Event::Partial { pcm: self.buf.clone(), start: self.start });
                 self.since_partial = 0;
             }
@@ -210,6 +234,21 @@ mod tests {
 
     fn finals(ev: &[Event]) -> Vec<usize> {
         ev.iter().filter_map(|x| if let Event::Final { pcm, .. } = x { Some(pcm.len()) } else { None }).collect()
+    }
+
+    #[test]
+    fn early_first_draft_resets_only_after_a_boundary() {
+        for (early, first) in [(true,19), (false,32)] {
+            let mut ep = Endpointer::new(no_pre()).with_early_draft(early);
+            let mut out = vec![];
+            for _ in 0..2 {
+                ep.push(&vec![0.5; FRAME * 60], &mut Energy(0.01), &mut out).unwrap();
+                ep.push(&vec![0.; FRAME * 20], &mut Energy(0.01), &mut out).unwrap();
+            }
+            let sizes: Vec<_> = out.iter().filter(|e| !e.is_final()).map(|e| e.pcm().len()/FRAME).collect();
+            let expected = vec![first, first + 32, first, first + 32];
+            assert_eq!(sizes,expected);
+        }
     }
 
     #[test]

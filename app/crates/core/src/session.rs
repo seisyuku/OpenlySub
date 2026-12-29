@@ -48,6 +48,7 @@ pub trait Asr: Send {
 }
 
 pub trait Translator: Send {
+    fn completed(&self) -> bool { false }
     fn translate(&mut self, req: &TranslateRequest, on_piece: &mut dyn FnMut(&str)) -> Result<String, String>;
 }
 
@@ -255,6 +256,8 @@ fn stable_head(prev: &str, now: &str, word_ends: &[(usize, usize)]) -> Option<(u
 
 #[derive(Default)]
 struct Utterance {
+    // (absolute start, duration in samples, normalized draft) for this open utterance only.
+    turn_drafts: Vec<(usize, usize, String)>,
     last_asr: Option<(usize, Transcript)>,
     prev: Option<String>,
     // Early commits leave context in the current PCM window.
@@ -330,7 +333,39 @@ struct CommitCursor {
 
 mod deferred;
 
+/// One producer/consumer pair per session. A marker travels with each queued
+/// final (including split events) and is released on dequeue or send failure.
+#[derive(Clone, Default)]
+pub struct FinalQueue(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+pub struct FinalMarker(FinalQueue);
+
+impl FinalQueue {
+    #[must_use]
+    pub fn track(&self, event: &Event) -> Option<FinalMarker> {
+        event.is_final().then(|| {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            FinalMarker(self.clone())
+        })
+    }
+
+    fn waiting(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst) != 0
+    }
+}
+
+impl Drop for FinalMarker {
+    fn drop(&mut self) {
+        let FinalQueue(count) = &self.0;
+        count.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub struct Session {
+    pub finals: FinalQueue,
+    pub stream_drafts: bool,
+    last_translation: std::cell::RefCell<Option<(String,String)>>,
+    pub protect_turns: bool,
     defer_translation: bool,
     commit: Option<Commit>,
     pub cfg: SessionConfig,
@@ -369,7 +404,7 @@ impl Session {
     }
 
     pub fn new(cfg: SessionConfig) -> Self {
-        Self { cfg, defer_translation: false, commit: None, entries: vec![], review_audio: None, history: vec![], next_id: 0, utterance: Utterance::default(), cursor: CommitCursor::default(), pos_ms: 0, early_commit: true, early_commits: 0, speaker_commit: false, speaker_commits: 0, embedder: None, segmenter: None, segment_s: 0.0, speakers: Clusterer::default(), embed_s: 0.0 }
+        Self { last_translation: Default::default(), protect_turns: false, stream_drafts: false, finals: FinalQueue::default(), cfg, defer_translation: false, commit: None, entries: vec![], review_audio: None, history: vec![], next_id: 0, utterance: Utterance::default(), cursor: CommitCursor::default(), pos_ms: 0, early_commit: true, early_commits: 0, speaker_commit: false, speaker_commits: 0, embedder: None, segmenter: None, segment_s: 0.0, speakers: Clusterer::default(), embed_s: 0.0 }
     }
 
     pub fn retain_review_audio(&mut self) {
@@ -501,7 +536,7 @@ impl Session {
         let terminal = ev.is_final();
         if self.defer_translation && !terminal { return Ok(()); }
         let split = matches!(ev, Event::Split { .. });
-        let result = self.process_event(ev, asr, mt, emit);
+        let result = self.process_event(ev, None, asr, mt, emit);
         if terminal {
             self.utterance = Utterance::default();
             if !split || result.is_err() {
@@ -511,7 +546,7 @@ impl Session {
         result
     }
 
-    fn process_event(&mut self, ev: Event, asr: &mut dyn Asr, mt: &mut dyn Translator, emit: &mut dyn FnMut(Caption)) -> Result<(), String> {
+    fn process_event(&mut self, ev: Event, decoded: Option<Transcript>, asr: &mut dyn Asr, mt: &mut dyn Translator, emit: &mut dyn FnMut(Caption)) -> Result<(), String> {
         let carried = if ev.is_final() { self.cursor.split_tail.take() } else { None };
         let (mut pcm, mut start, fin, split_overlap) = match ev {
             Event::Partial { pcm, start } => (pcm, start, false, 0),
@@ -526,7 +561,10 @@ impl Session {
             pcm.drain(..skip);
             start = self.cursor.committed;
         }
-        let t = asr.transcribe(&pcm, self.cfg.source_lang.as_deref(), &self.asr_prompt())?;
+        let t = match decoded {
+            Some(t) => t,
+            None => asr.transcribe(&pcm, self.cfg.source_lang.as_deref(), &self.asr_prompt())?,
+        };
         let t = if self.cfg.review_f1 && self.cfg.source_lang.as_deref() == Some("ja") && split_overlap == 0 {
             self.utterance.protect_final(start, fin, t)
         } else {
@@ -575,6 +613,34 @@ impl Session {
         let ago = move |samples: usize| pos_ms.saturating_sub((samples * 1000 / RATE) as u64);
         let start_ms = ago(pcm.len());
         let detect_speakers = split_overlap == 0 && self.speaker_commit && self.embedder.is_some() && !word_starts.is_empty();
+        if self.protect_turns && detect_speakers && skip == 0 && !self.defer_translation {
+            if let Some((at, head, tail)) = self.confirm_turn(start, &pcm, asr)
+                .or_else(|| self.recover_answer(start, &pcm, &text, &word_starts, asr)) {
+                let boundary = ago(pcm.len() - at);
+                let audio = Audio { start, pcm: &pcm[..at], skip: 0, word_ends: &head.word_ends };
+                self.finalize(head.text, head.lang, start_ms, boundary, audio, mt, emit)?;
+                self.utterance = Utterance::default();
+                self.cursor.committed = start + at;
+                self.speaker_commits += 1;
+                if fin {
+                    let audio = Audio { start: start + at, pcm: &pcm[at..], skip: 0, word_ends: &tail.word_ends };
+                    return self.finalize(tail.text, tail.lang, boundary, pos_ms, audio, mt, emit);
+                }
+                // Start a fresh row with the already checked tail. The new draft history is empty.
+                let rest = Event::Partial { start: start + at, pcm: pcm[at..].to_vec() };
+                return self.process_event(rest, Some(tail), asr, mt, emit);
+            }
+            if fin {
+                if let Some(verified) = self.confirm_brief_reply(start, &pcm, &text, asr) {
+                    text = verified.text;
+                    word_starts = verified.word_starts;
+                    word_ends = verified.word_ends;
+                }
+            }
+            if !fin {
+                self.utterance.turn_drafts.push((start, pcm.len(), Self::turn_text(&text)));
+            }
+        }
         if fin {
             // Keep both voices in one Whisper decode. Use the embeddings as independent
             // confirmation before allocating the words to speakers.
@@ -644,7 +710,32 @@ impl Session {
         if !has_words(&text) {
             return Ok(());
         }
-        let translation = self.translate(&text, &t.lang, mt, &mut |_| {})?;
+        // A final may have arrived during ASR. Preserve early commits and
+        // recognition history above, skipping only this speculative MT call.
+        if self.finals.waiting() { return Ok(()); }
+        // Only suppress the unstable second draft. Keep its ASR history.
+        if self.protect_turns && self.utterance.turn_drafts.len()==2 &&
+            self.entries.last().is_some_and(|e|e.source.ends_with(['?','？']) && (start/16) as u64<=e.end_ms+1800) {
+            let (o,n,first)=&self.utterance.turn_drafts[0];
+            let now=Self::turn_text(&text);
+            if *o==start && *n<=RATE && (2..=4).contains(&first.chars().count()) &&
+                now.chars().count()<=4 && !now.starts_with(first) && !ends_sentence(&text) &&
+                word_starts.iter().any(|&(_,t)|t>=RATE) && pcm.len()<2*RATE {
+                return Ok(());
+            }
+        }
+        // Stream speculative text only for the opt-in progressive live mode.
+        let preview = self.stream_drafts && self.cfg.review_progressive;
+        let mut buffer = String::new();
+        let translation = self.translate(&text, &t.lang, mt, &mut |piece| {
+            if preview {
+                buffer.push_str(piece);
+                if has_words(&buffer) {
+                    emit(Caption { id: self.next_id, stage: Stage::Streaming, lang: t.lang.clone(),
+                        source: text.clone(), translation: buffer.clone(), speaker: None, color: None });
+                }
+            }
+        })?;
         if has_words(&translation) {
             let zh_hant = self.target_lang(&t.lang) == "zh-hant";
             if !self.utterance.draft.accept(zh_hant && !self.cfg.review_progressive, &translation) {
@@ -655,6 +746,101 @@ impl Session {
             emit(Caption { id: self.next_id, stage: Stage::Partial, lang: t.lang, source: text, translation, speaker, color });
         }
         Ok(())
+    }
+
+    fn turn_text(text: &str) -> String {
+        text.chars().filter(|c| c.is_alphanumeric()).collect()
+    }
+
+    // Only a stand-alone cough that conflicts with a brief answer immediately after a question.
+    fn confirm_brief_reply(&self, start: usize, pcm: &[f32], current: &str, asr: &mut dyn Asr) -> Option<Transcript> {
+        if !(RATE * 4 / 5..=RATE * 3 / 2).contains(&pcm.len())
+            || !matches!(Self::turn_text(current).as_str(), "コホン" | "ゴホン" | "ゴホッ" | "コホッ") {
+            return None;
+        }
+        let previous = self.entries.last()?;
+        let gap = (start / 16) as u64;
+        let end = previous.srt_audio_ms?[1];
+        if !previous.source.trim_end().ends_with(['?', '？']) || gap < end || gap - end > 1200 {
+            return None;
+        }
+        let [(origin, draft_len, draft)] = self.utterance.turn_drafts.as_slice() else { return None };
+        if *origin != start || !(RATE / 2..=RATE * 3 / 4).contains(draft_len)
+            || !matches!(draft.as_str(), "ああ" | "はい" | "ええ" | "うん") {
+            return None;
+        }
+        // Two different end frames must independently reproduce the actual draft.
+        let mut confirmed = None;
+        let prompt = self.asr_prompt();
+        for n in [draft_len.checked_sub(512)?, *draft_len + 512] {
+            let test = asr.transcribe(pcm.get(..n)?, self.cfg.source_lang.as_deref(), &prompt).ok()?;
+            if Self::turn_text(&test.text) != *draft || !ends_sentence(&test.text)
+                || test.word_starts.is_empty() || is_hallucination(&test.text) {
+                return None;
+            }
+            confirmed = Some(test);
+        }
+        confirmed
+    }
+
+    fn recover_answer(&mut self, start:usize, pcm:&[f32], text:&str, words:&WordTimes, asr:&mut dyn Asr) -> Option<(usize,Transcript,Transcript)> {
+        if pcm.len()<RATE*2 {return None;}
+        let prev=self.entries.last()?;
+        if !prev.source.trim_end().ends_with(['?','？']) || (start/16) as u64 > prev.end_ms + 1800 {return None;}
+        let (origin,end,short)=self.utterance.turn_drafts.first()?;
+        if *origin!=start || *end>RATE || !(2..=4).contains(&short.chars().count()){return None;}
+        // Require confirmation at a punctuation boundary in a later decode.
+        let split=text.find(['、','。','！','？',',','!','?'])?;
+        if Self::turn_text(&text[..split]) != *short {return None;}
+        let rest=Self::turn_text(&text[split..]);
+        if rest.chars().count()<4{return None;}
+        let next=words.iter().find(|&&(o,_)| o>split)?.1;
+        if next<*end+RATE/5 || next>RATE*3/2 || next+RATE/2>pcm.len(){return None;}
+        let at=(next-RATE/5)/16*16;
+        let lang=self.cfg.source_lang.as_deref();
+        let prompt=self.asr_prompt();
+        let head=asr.transcribe(&pcm[..*end],lang,&prompt).ok()?;
+        if Self::turn_text(&head.text)!=*short || !head.text.ends_with(['。','!','?','！','？']) || is_hallucination(&head.text){return None;}
+        let tail=asr.transcribe(&pcm[at..],lang,&prompt).ok()?;
+        let key=Self::turn_text(&tail.text);
+        if key.starts_with(short) || is_hallucination(&tail.text) ||
+            !key.chars().take(3).eq(rest.chars().take(3)) {return None;}
+        Some((at,head,tail))
+    }
+
+    // A failed or ambiguous recheck leaves the normal transcript and commit cursor untouched.
+    fn confirm_turn(&mut self, start: usize, pcm: &[f32], asr: &mut dyn Asr) -> Option<(usize, Transcript, Transcript)> {
+        if pcm.len() < 2 * RATE || self.utterance.turn_drafts.is_empty() {
+            return None;
+        }
+        let (frames, step) = self.segmenter.as_mut()?.segment(pcm).ok()?;
+        let (change, _) = crate::speaker::voice_turn(&frames, step, RATE * 3 / 5, RATE * 2 / 5)?;
+        // Use a common millisecond boundary for both SRT ranges.
+        let ms = RATE / 1000;
+        let at = (((start + change + ms / 2) / ms) * ms).checked_sub(start)?;
+        if at < RATE || at + RATE > pcm.len() || !self.different_speakers(pcm, 0, at) {
+            return None;
+        }
+        let lang = self.cfg.source_lang.as_deref();
+        let prompt = self.asr_prompt();
+        let head = asr.transcribe(&pcm[..at], lang, &prompt).ok()?;
+        let key = Self::turn_text(&head.text);
+        let count = key.chars().count();
+        if count < 2 || is_hallucination(&head.text) {
+            return None;
+        }
+        let matches = self.utterance.turn_drafts.iter().any(|(origin, end, old)| {
+            *origin == start && end.abs_diff(at) <= RATE &&
+                (old == &key || (count >= 5 && crate::metrics::cer(old, &key) <= 0.2))
+        });
+        if !matches {
+            return None;
+        }
+        let tail = asr.transcribe(&pcm[at..], lang, &prompt).ok()?;
+        if !has_words(&tail.text) || is_hallucination(&tail.text) || Self::turn_text(&tail.text).starts_with(&key) {
+            return None;
+        }
+        Some((at, head, tail))
     }
 
     /// A candidate change in the part which is still open, in original PCM samples.
@@ -786,7 +972,20 @@ impl Session {
             history: if self.cfg.use_context { &self.history } else { &[] },
             glossary: &glossary,
         };
-        Ok(mt.translate(&req, on_piece)?.trim().to_string())
+        let key = (self.protect_turns && !self.defer_translation).then(|| crate::pfml::build(&req));
+        if let Some(ref key) = key {
+            if let Some((_, value)) = self.last_translation.borrow().as_ref().filter(|(old,_)| old == key) {
+                on_piece(value);
+                return Ok(value.clone());
+            }
+        }
+        let value = mt.translate(&req, on_piece)?.trim().to_owned();
+        if let Some(key) = key {
+            if mt.completed() && !value.is_empty() {
+                self.last_translation.replace(Some((key,value.clone())));
+            }
+        }
+        Ok(value)
     }
 
     /// One caption per sentence: the first replaces the draft (same id), the rest follow with new ids.
@@ -1018,6 +1217,42 @@ mod tests {
         fin(&mut s, &mut a, &mut mt, &mut caps);
         fin(&mut s, &mut a, &mut mt, &mut caps);
         assert!(mt.0[0].starts_with("en>zh-hant ") && mt.0[1].starts_with("auto>ja "), "zh speech goes to the alt target, PLaMo detects the script: {:?}", mt.0);
+    }
+
+    #[test]
+    fn waiting_finals_skip_only_draft_translation_in_their_session() {
+        let mut s = Session::new(SessionConfig::default());
+        let other = Session::new(SessionConfig::default());
+        let partial = || Event::Partial { pcm: vec![0.0; SEC], start: 0 };
+        let end = || Event::Final { pcm: vec![0.0; SEC], start: 0 };
+        assert!(s.finals.track(&partial()).is_none());
+        let first = s.finals.track(&end()).unwrap();
+        let second = s.finals.track(&end()).unwrap();
+        assert!(!other.finals.waiting());
+        let mut caps = vec![];
+        s.handle(partial(), &mut asr(vec!["Hello"]), &mut ScriptMt(vec![]), &mut |c| caps.push(c)).unwrap();
+        assert!(caps.is_empty() && s.entries.is_empty());
+        drop(first);
+        assert!(s.finals.waiting());
+        s.handle(end(), &mut asr(vec!["Hello"]), &mut FakeMt(vec![]), &mut |c| caps.push(c)).unwrap();
+        assert_eq!(s.entries.len(), 1);
+        drop(second);
+        assert!(!s.finals.waiting());
+        s.handle(Event::Partial { pcm: vec![0.0; SEC], start: SEC }, &mut asr(vec!["Goodbye"]), &mut FakeMt(vec![]), &mut |c| caps.push(c)).unwrap();
+        assert!(caps.last().unwrap().stage == Stage::Partial);
+    }
+
+    #[test]
+    fn streaming_drafts_respect_progressive_choice_and_never_commit() {
+        for enabled in [false,true] {
+            let mut s = Session::new(SessionConfig {review_progressive: enabled, ..Default::default()});
+            s.stream_drafts = true;
+            let mut caps = vec![];
+            s.handle(Event::Partial { pcm: vec![0.0; SEC], start: 0 }, &mut asr(vec!["Hello"]), &mut FakeMt(vec![]), &mut |c| caps.push(c)).unwrap();
+            assert_eq!(caps.iter().any(|c| c.stage==Stage::Streaming), enabled);
+            assert_eq!(caps.last().unwrap().stage, Stage::Partial);
+            assert!(s.entries.is_empty());
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# OpenlySub
+# OpenlySub 0.9.6
 
 OpenlySub is an open-source project derived from [OverlaySubs](https://github.com/sp-yduck/overlaysubs).
 
@@ -27,6 +27,10 @@ A desktop app that transcribes and translates any audio playing on your PC in re
 
 See the [project README](../README.md) for Windows portable builds and usage.
 
+For Japanese dialogue, set the spoken language to Japanese. Choose quality first for longer lines (Whisper Turbo F16) or speed first for quick exchanges (Haas-ja Q8). Both use FireRed and require Silero. For other content, try Standard or Scenes with loud effects.
+
+Enable audio retention before starting translation. After stopping, open subtitle review, replay a line and run recognition again. Compare the suggestion with your text before replacing the line and saving a separate SRT file.
+
 ## Contents
 
 - [Screenshots](#screenshots)
@@ -49,7 +53,7 @@ See the [project README](../README.md) for Windows portable builds and usage.
 | Memory | 8 GB or more | 8 GB or more |
 | Free disk space | Model download size (see [Models and tiers](#models-and-tiers)) | Same |
 
-- You do **not** need to install a Vulkan runtime to start the Windows app: the installer ships Khronos' Vulkan loader (`vulkan-1.dll`, Apache-2.0), because the official `--features vulkan` build links `vulkan-1` at load time. On a PC with no Vulkan-capable GPU or with an old driver the loader finds no device and the app runs on the CPU (use the CPU-tier models; it is slower).
+- You do **not** need to install a Vulkan runtime to start the Windows app: the Windows ZIP includes Khronos' Vulkan loader (`vulkan-1.dll`, Apache-2.0), because the official `--features vulkan` build links `vulkan-1` at load time. On a PC with no Vulkan-capable GPU or with an old driver the loader finds no device and the app runs on the CPU (use the CPU-tier models; it is slower).
 - A **Vulkan-capable GPU with a current driver is strongly recommended** for real-time speed. With an old driver the GPU is not used and performance is not usable in real time.
 - There is no Intel Mac build, no 32-bit Windows build, and no Windows on ARM build.
 - Update checks are enabled when an OpenlySub GitHub repository is set at build time with `OPENLYSUB_RELEASE_REPOSITORY`.
@@ -57,7 +61,7 @@ See the [project README](../README.md) for Windows portable builds and usage.
 ## Architecture
 
 ```
-WASAPI loopback (Windows) / ScreenCaptureKit system audio (macOS) / microphone ─▶ 16 kHz mono ─▶ Silero VAD endpointer ─▶ whisper.cpp ─▶ PLaMo 3 Translate (llama.cpp) ─▶ overlay
+WASAPI loopback (Windows) / ScreenCaptureKit system audio (macOS) / microphone ─▶ 16 kHz mono ─▶ Silero VAD or FireRed ─▶ whisper.cpp ─▶ PLaMo 3 Translate (llama.cpp) ─▶ overlay
 ```
 
 - `crates/core` holds engine-independent logic: tier selection, model definitions, PFML3 prompts, utterance segmentation, sessions, sentence-level translation, and SRT export. Run `cargo test -p openlysub-core`.
@@ -76,7 +80,7 @@ WASAPI loopback (Windows) / ScreenCaptureKit system audio (macOS) / microphone �
 - Source language auto-detect or fixed. You can pick the target language and a fallback language when the speaker already uses your target language, so English↔Japanese and Korean↔Japanese work together. Changing the languages while translating takes effect from the next utterance.
 - Previous utterances are passed as context and translation happens per sentence. Glossary, a free-text topic hint, and Japanese plain/polite style are configurable. Changing the translation tuning while translating takes effect from the next utterance.
 - Subtitles can change as the speaker continues. For Traditional Chinese, enable “Update subtitles as people speak” to allow revisions before the sentence is complete.
-- Speaker colors (optional, under "Translation tuning"): when several people talk, each speaker's captions get their own color (light blue, orange, green, pink, lavender, white, in order of appearance), and a caption is cut where another speaker takes over mid-sentence. It uses two small models that ship with the app (3D-Speaker CAM++, ~28 MB, Apache-2.0; pyannote segmentation-3.0, ~6 MB, MIT; the installer is about 34 MB larger for them); they run on the CPU and use about 100 MB more memory. It applies from the next start of translation; with it off, captions use the colors set under "Subtitle appearance". Overlapping speech is not separated, and similar voices can share a color.
+- Speaker colors (optional, under "Translation tuning"): when several people talk, each speaker's captions get their own color (light blue, orange, green, pink, lavender, white, in order of appearance), and a caption is cut where another speaker takes over mid-sentence. It uses two small models that ship with the app (3D-Speaker CAM++, ~28 MB, Apache-2.0; pyannote segmentation-3.0, ~6 MB, MIT; the package is about 34 MB larger for them); they run on the CPU and use about 100 MB more memory. It applies from the next start of translation; with it off, captions use the colors set under "Subtitle appearance". Overlapping speech is not separated, and similar voices can share a color.
 - Use the Overlay switch in the top bar to show or hide subtitles. Open Subtitle appearance to preview changes. Adjust font size, color, background and placement.
 - Browser source: turn on "Serve the subtitles to a browser source" under "Subtitle appearance" and add the URL shown there (default `http://127.0.0.1:17777/`) as a browser source in your streaming software. The subtitles appear on a transparent background with the appearance set in the app (the overlay background color is left out); position and size are set in the streaming software. If its browser source has a custom CSS field, that can override the look for the stream only, for example `:root { --size: 40px !important; }`. The server is off by default, listens on this PC only (127.0.0.1), and sends the subtitles and their appearance settings to whatever connects from this PC. If the port is taken, change it in the same place.
 - **Recording & history** — SRT recording, export, recovery and timing adjustments are experimental. Select Prepare recording, choose a folder and wait for Armed. Start playback and press your shortcut at the same time. Play at normal speed without skipping or pausing.
@@ -94,17 +98,17 @@ Each of the three models also has a **Runs on** choice — **Auto / GPU / CPU** 
 | Tier | Detected when | Whisper | PLaMo 3 Translate | First download |
 |---|---|---|---|---|
 | High | VRAM 12 GB+ / Apple Silicon RAM 32 GB+ | large-v3-turbo | 8B Q4_K_M | ~6.9 GB |
-| Mid | VRAM 8 GB / Apple Silicon RAM 16 GB | large-v3-turbo Q5_0 | 2B Q4_K_M | ~2.4 GB |
-| Low | VRAM 4–6 GB / Apple Silicon RAM 8 GB | small | 2B Q4_K_M | ~2.3 GB |
-| CPU | No GPU, or VRAM under 4 GB | base | 0.8B Q4_K_M | ~0.7 GB |
+| Mid | VRAM 8 GB / Apple Silicon RAM 16 GB | large-v3-turbo | 2B Q4_K_M | ~3.4 GB |
+| Low | VRAM 4–6 GB / Apple Silicon RAM 8 GB | large-v3-turbo | 2B Q4_K_M | ~3.4 GB |
+| CPU | No GPU, or VRAM under 4 GB | large-v3-turbo | 0.8B Q4_K_M | ~2.2 GB |
 
-- Sizes are the sum of the declared sizes in `models.json` (including the ~0.9 MB Silero VAD). Allow about 10 GB free for High, 5 GB for Mid/Low, and 2 GB for CPU.
+- Sizes are the sum of the declared sizes in `models.json` (including the ~0.9 MB Silero VAD). Allow about 10 GB free for High, 5 GB for Mid/Low, and 4 GB for CPU.
 - Mid uses 2B instead of 8B because keeping Whisper and 8B Q4_K_M (5.3 GB) together in 8 GB of VRAM leaves no headroom for gaming. You can switch to 8B Q3_K_M or 31B manually in the settings window.
 - The benchmark is optional. If you run it and the machine cannot keep up in real time, it suggests one tier lower and can switch to it.
 
 ## Build
 
-Prerequisites: Rust stable (edition 2021). On Windows, MSVC + Windows SDK, CMake, LLVM / libclang (for bindgen), and WebView2. The **Vulkan SDK is only needed for `--features vulkan`** (the official GPU build); the loader from it must be copied into `src-tauri/libs/` before bundling (see below), and a build without GPU features is a CPU-only build that needs no Vulkan SDK. On macOS, Xcode 26 or Command Line Tools with the macOS 26 SDK: the ScreenCaptureKit bindings compile a small Swift bridge at build time, and the Metal dependency they link needs the macOS 26 SDK. Source builds need a Swift toolchain. Release CI selects the preinstalled Xcode 26 on the `macos-15` runner. Node.js is only needed to run the Tauri CLI through `npx` (not for the app itself).
+Prerequisites: Rust stable (edition 2021). On Windows, MSVC + Windows SDK, CMake, LLVM / libclang (for bindgen), and WebView2. The **Vulkan SDK is only needed for `--features vulkan`** (the official GPU build); the loader from it must be copied into `src-tauri/libs/` before bundling (see below), and a build without GPU features is a CPU-only build that needs no Vulkan SDK. On macOS, Xcode 26 or Command Line Tools with the macOS 26 SDK: the ScreenCaptureKit bindings compile a small Swift bridge at build time, and the Metal dependency they link needs the macOS 26 SDK. Source builds need a Swift toolchain. Node.js is only needed to run the Tauri CLI through `npx` (not for the app itself).
 
 ```bash
 # Windows (Vulkan, same as the official build)
@@ -120,25 +124,25 @@ npx --yes @tauri-apps/cli@2.12.4 build --features metal
 npx --yes @tauri-apps/cli@2.12.4 build --features cuda
 ```
 
-You can also `cargo install tauri-cli --version "^2" --locked` and use `cargo tauri build`. CI uses the prebuilt `npx @tauri-apps/cli@2.12.4` because `cargo install tauri-cli` took up to 19 minutes.
+You can also `cargo install tauri-cli --version "^2" --locked` and use `cargo tauri build`.
 
-whisper.cpp and llama.cpp both embed ggml, so statically linking both into one process clashes on symbols. llama.cpp is therefore linked as a shared library (`dynamic-link` in `llama-cpp-2`) and shipped inside the installer.
+whisper.cpp and llama.cpp both embed ggml, so statically linking both into one process clashes on symbols. llama.cpp is therefore linked as a shared library (`dynamic-link` in `llama-cpp-2`) and included in the portable ZIP.
 
-- Windows: `src-tauri/libs/*.dll` is bundled via `bundle.resources`. `src-tauri/libs/` is gitignored, so before bundling copy llama.cpp's build output (`target/release/build/llama-cpp-sys-2-*/out/bin/*.dll`) into `src-tauri/libs/`; for `--features vulkan` also copy the Khronos Vulkan loader that the SDK's Vulkan Runtime installer (bundled with SDK 1.4.313.1+) placed in `"%SystemRoot%\System32\vulkan-1.dll"`. `openlysub.exe` has a load-time import of `vulkan-1.dll`, so an installer built with Vulkan features but without the loader fails to start on PCs that have no Vulkan runtime. The CI steps are in `.github/workflows/release.yml`.
+- Windows: follow the [portable ZIP procedure](RELEASING.md) to stage the executable, native libraries, Vulkan loader and notices.
 - macOS: `beforeBundleCommand` runs `scripts/stage-dylibs.sh`, which collects the dylibs into `target/frameworks`; `bundle.macOS.files` ships them in `Frameworks`.
 - `THIRD_PARTY_NOTICES.md` is bundled too (see `src-tauri/tauri.windows.conf.json` and `tauri.macos.conf.json`).
 - macOS: `src-tauri/Info.plist` is merged into the bundle's generated Info.plist (`bundle.macOS.infoPlist`). It declares the microphone and screen/system-audio usage strings (`NSMicrophoneUsageDescription` / `NSScreenCaptureUsageDescription`).
 
 ## Tests
 
-The network-free core tests run in CI (`.github/workflows/ci.yml`) on pull requests.
+Run the network-free core tests from `app/`.
 
 ```bash
 cargo test -p openlysub-core   # tiers, model registry, PFML3, endpointer, session, SRT
 cargo test -p openlysub        # src-tauri unit tests
 ```
 
-The end-to-end test with real models is `#[ignore]`d by default (it needs a 16 kHz mono WAV and downloads ~0.7 GB of models).
+The end-to-end test with real models is `#[ignore]`d by default (it needs a 16 kHz mono WAV and downloads ~2.2 GB of models).
 
 ```bash
 OPENLYSUB_WAV=path/to/16k-mono.wav cargo test -p openlysub -- --ignored

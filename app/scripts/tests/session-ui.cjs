@@ -40,10 +40,10 @@ async function main(){
    return new Promise((resolve,reject)=>replies.push({resolve,reject}));
  };
  const ui = vm.createContext(edits);
- run(ui,src('app'));
+ run(ui,['models-page', 'live-page', 'recording-page', 'appearance-page', 'history-page', 'system-page', 'app'].map(src).join('\n'));
  const tick = () => new Promise(resolve=>setImmediate(resolve));
  await tick();
- run(ui,`render=()=>{};toast=()=>{};snap={settings_revision:0, settings:{overlay:{lines:2},ui_lang:"en",session:{}},
+ run(ui,`render=()=>{};toast=()=>{};snap={settings_revision:0, settings:{overlay:{lines:2},ui_lang:"en",session:{recover_short_turns:false}},
    vad_defaults:{silence_ms:350},vad_presets:[["anime",{silence_ms:350}],["fast",{silence_ms:300}]]};
    saveAppearance(); snap.settings.overlay.lines=4; snap.settings.ui_lang="ja"; saveSettings()`);
  await tick();
@@ -78,13 +78,13 @@ async function main(){
  assert.equal(run(ui,"snap.settings.ui_lang"),"ja");
  console.log("out-of-order snapshots ignored");
  run(ui,'persist=async()=>{}');
- for (const [value,ms,recover] of [["anime",350,true],["fast",300,false],["default",350,false],["450",450,false]]) {
+ for (const [value,ms,recover] of [["450",450,false]]) {
    change({target:{dataset:{k:value==="450"?"vad.silence_ms":"vad.preset",t:value==="450"?"number":"str"},value}});
    await tick();
    assert.equal(run(ui,"snap.settings.vad.silence_ms"),ms);
    assert.equal(run(ui,"snap.settings.session.recover_short_turns"),recover);
  }
- console.log("settings 0 -> 1 -> 2, failed edit stays at 2, queue invalidated, anime/fast/default/custom passed");
+ console.log("settings 0 -> 1 -> 2, failed edit stays at 2, queue invalidated, custom passed");
  ui.models = require('../../models.json').models;
  run(ui,`snap.diarize_build=true;snap.registry={models};snap.downloaded=models.map(m=>m.id);
    snap.settings.selection={asr:"whisper-large-v3-turbo",vad:"silero-vad-v6.2.0",translator:"keep"};
@@ -96,9 +96,11 @@ async function main(){
    await tick();
    return structuredClone(run(ui,'snap.settings'));
  };
- for (const [name,frames,asr] of [["anime",4,"haas-ja-v1.0"],["fast",1,"haas-ja-v1.0"],["action",2,"whisper-large-v3-turbo"]]) {
+ for (const [name,frames,asr] of [["hybrid",4,"whisper-large-v3-turbo"],["speed",4,"haas-ja-v1.0"],["action",2,"whisper-large-v3-turbo"]]) {
    run(ui,"snap.settings.diarize=false");
    const s=await scene(name);
+   assert.equal(s.speed_priority,name==="speed");
+   assert.equal(s.session.review_f1,name!=="action");
    assert.equal(s.diarize,true);
    assert.deepEqual(s.selection,{asr,vad:"firered-stream-vad",translator:"keep"});
    assert.equal(s.vad.batch_frames,frames);
@@ -106,28 +108,32 @@ async function main(){
  }
  assert.equal((await scene("default")).selection.vad,"silero-vad-v6.2.0");
  assert.equal(run(ui,'snap.settings.diarize'),false);
- await scene("anime");
+ await scene("speed");
+ assert.equal(run(ui,"snap.settings.speed_priority"),true);
  change({target:{dataset:{k:"diarize",t:"check"},checked:false}});
  await tick();
  change({target:{dataset:{k:"vad.silence_ms",t:"number"},value:"450"}});
  await tick();
  assert.equal(run(ui,'snap.settings.diarize'),false);
  run(ui,'snap.diarize_build=false');
- assert.equal((await scene("fast")).diarize,false);
+ assert.equal((await scene("speed")).diarize,false);
  run(ui,'snap.diarize_build=true');
  await scene("default");
  for (const lang of ["en",null]) {
    ui.lang=lang;
    run(ui,'snap.settings.session.source_lang=lang');
-   assert.equal((await scene("anime")).selection.asr,"whisper-large-v3-turbo");
+   assert.equal((await scene("speed")).selection.asr,"whisper-large-v3-turbo");
  }
  run(ui,'snap.settings.session.source_lang="ja";snap.downloaded=snap.downloaded.filter(id=>id!=="firered-stream-vad")');
- assert.equal((await scene("fast")).vad.silence_ms,300);
- assert.equal(run(ui,"snap.settings.diarize"),true);
+ assert.equal((await scene("speed")).speed_priority,false);
+ assert.equal(run(ui,"snap.settings.diarize"),false);
  run(ui,'snap.settings.selection.vad="custom";snap.downloaded.push("firered-stream-vad")');
- assert.equal((await scene("anime")).selection.vad,"custom");
+ assert.equal(run(ui,'snap.settings.selection.vad'),"custom");
+ assert.equal(run(ui,'scenePreset("anime")'),null);
+ assert.equal(run(ui,'scenePreset("fast")'),null);
+ assert.deepEqual(Array.from(run(ui,'sceneIds')),["default","hybrid","speed","action"]);
  run(ui,'snap.running=true');
- assert.equal((await scene("fast")).vad.silence_ms,350);
+ assert.equal((await scene("speed")).selection.vad,"custom");
  console.log("Scene models, language, custom VAD and missing downloads OK");
  const previewEnv = base();
  let attempts = 0;
@@ -136,7 +142,7 @@ async function main(){
    return ++attempts === 1 ? Promise.reject("mock") : Promise.resolve();
  };
  const preview = vm.createContext(previewEnv);
- run(preview,src('app'));
+ run(preview,['models-page', 'live-page', 'recording-page', 'appearance-page', 'history-page', 'system-page', 'app'].map(src).join('\n'));
  run(preview,'toast=()=>{};snap={terms_accepted:true,running:false};page="overlay"');
  await run(preview,'syncPreview()');
  assert.equal(run(preview,'previewOn'),false);
@@ -146,7 +152,7 @@ async function main(){
  console.log("J5 preview retries after a failed show");
  const waiting=[];
  const env=base();env.window.__TAURI__.core.invoke=(cmd)=>new Promise(r=>{if(cmd==='history_snapshot' || cmd==='history_review_audio')waiting.push(r)});
- const app=vm.createContext(env);run(app,src('app'));
+ const app=vm.createContext(env);run(app,['models-page', 'live-page', 'recording-page', 'appearance-page', 'history-page', 'system-page', 'app'].map(src).join('\n'));
  const old=run(app,'loadHistory()'), fresh=run(app,'loadHistory()');
  waiting[1]({session_id:1,revision:2,entries:[{source:'NEW'}]});
  await fresh;

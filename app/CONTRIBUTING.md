@@ -51,7 +51,7 @@ Not a distribution target (development builds may work but are unsupported). For
 
 ## Tests
 
-Core tests that need no network (these are what CI runs on pull requests).
+Core tests that need no network.
 
 ```bash
 cargo test -p openlysub-core
@@ -106,7 +106,7 @@ You can also `cargo install tauri-cli --version "^2" --locked` and use `cargo ta
 | `crates/core/` | Engine-independent logic: tier selection (`tier.rs`), model definitions (`registry.rs`), PFML3 prompts (`pfml.rs`), utterance segmentation (`endpoint.rs`), sessions (`session.rs`), SRT/TXT export (`export.rs`) |
 | `src-tauri/src/` | The Tauri app: `main.rs` (settings, commands, tray, hotkeys), `capture.rs` (WASAPI loopback / microphone), `engine.rs` (whisper.cpp / llama.cpp adapters), `download.rs` (resumable downloads with SHA-256 verification), `hw.rs` (hardware detection) |
 | `src-tauri/capabilities/` | Tauri permissions. Update this when you use a new API. |
-| `ui/` | Settings window and overlay: plain HTML/JS/CSS with no build step. The strings live in `ui/i18n.js` (Japanese and English). |
+| `ui/` | `app.js` coordinates the settings window. Page views live in `*-page.js` and translations in `i18n.js`. |
 | `models.json` | Model definitions (URL, size, SHA-256, tier). |
 | `licenses/` | OpenlySub Terms of Use (Japanese and English). The PLaMo Community License (revised November 9, 2026) is linked, not bundled. |
 | `scripts/` | Helper scripts for releases and bundling (`version.sh` prints the version, `set-version.sh` updates it). |
@@ -148,26 +148,8 @@ The existing history is in Japanese, the project's original working language. Do
 
 1. Fork the repository and create a working branch from `main` (e.g. `feat/silero-vad`, `fix/windows-paths`).
 2. Commit your changes.
-3. Open a pull request against `main` with an English title (it becomes the release note entry). Fill in the checklist in the template.
-4. **CI (`cargo test -p openlysub-core`) must pass.**
-5. Address the review comments.
-
-Changes that touch `src-tauri/`, native dependencies (whisper.cpp / llama.cpp), or bundle configuration may prompt a maintainer to add the **`ci:build` label** and run the Windows / macOS release build (the `build` job in `.github/workflows/release.yml`). It also works for pull requests from forks, and the installers are kept as artifacts of that run, so you can install and test them on real hardware before merging (`verify` / `publish` are skipped and no release is created). If you want a build, say so in the pull request description.
-
-To try it in your own fork first, you can run the same dry run there (the artifacts stay in your fork and are not visible from the upstream repository).
-
-```bash
-gh workflow run release.yml --repo <your-user-name>/openlysub --ref <working-branch>
-```
-
-Before opening a pull request, check the following.
-
-- `cargo test -p openlysub-core` passes.
-- No secrets (API keys, tokens, personal information, local paths) are included.
-- If you changed UI text, you updated both English and Japanese in `ui/i18n.js`.
-- If behaviour or installation steps change, you updated the end-user docs (`docs/index.html` / `docs/ja/index.html`) and `README.md` (English) / `README.ja.md` (Japanese) (for developers).
-- If your change affects licenses or the terms of use (`licenses/`, the link to the PLaMo Community License), you explained why in the pull request.
-- There is no changelog file to update: the release notes are generated from the pull request titles.
+3. Open a pull request against `main`. Include the changes, test results and any manual checks.
+4. Run `cargo test --locked -p openlysub-core` and `node scripts/tests/session-ui.cjs` from `app/`. For a Windows ZIP, follow the [manual build procedure](RELEASING.md).
 
 ### Formatting
 

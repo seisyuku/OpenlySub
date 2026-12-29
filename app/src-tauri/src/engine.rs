@@ -321,6 +321,7 @@ impl openlysub_core::speaker::Segmenter for Segmentation {
 }
 
 pub struct Plamo {
+    complete: bool,
     backend: LlamaBackend,
     model: LlamaModel,
     threads: i32,
@@ -346,7 +347,7 @@ impl Plamo {
         // App-level INFO is written to the log as it happens; the native engine's lines are only held
         // back until the next ERROR, and may have rotated out by the time a translation fails.
         log::info!("translator: {model_file}, gpu_layers {gpu_layers}, {threads} threads, n_ctx {N_CTX}");
-        Ok(Self { backend, model: loaded, threads, model_file, gpu_layers })
+        Ok(Self { complete: false, backend, model: loaded, threads, model_file, gpu_layers })
     }
 
     /// The most frequent sampled tokens as `id '<piece>' xN`, for a failure log line. The pieces come
@@ -370,7 +371,9 @@ impl Plamo {
 }
 
 impl Translator for Plamo {
+    fn completed(&self) -> bool { self.complete }
     fn translate(&mut self, req: &TranslateRequest, on_piece: &mut dyn FnMut(&str)) -> Result<String, String> {
+        self.complete = false;
         let vocab = self.model.vocab();
         // Fresh context per call: cheap at this size and avoids KV-cache bookkeeping.
         let cp = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(N_CTX)).with_n_batch(N_CTX).with_n_threads(self.threads).with_n_threads_batch(self.threads);
@@ -463,6 +466,7 @@ impl Translator for Plamo {
             };
             return Err(format!("translator failed ({reason}; {summary}); {hint}"));
         }
+        self.complete = finished;
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
 }
